@@ -1,0 +1,792 @@
+#!/usr/bin/env python3
+"""
+Universal PyQt6 floating control popover and StatusNotifier system tray widget.
+
+Designed for:
+- Arch Linux / Wayland tiling compositors (Hyprland, Sway, Niri, River) paired with Waybar:
+  Run with `--toggle` in Waybar's `on-click` handler to open/close a frameless floating popover.
+- Desktop environments with StatusNotifier / XEmbed system trays (XFCE, Cinnamon, MATE, COSMIC,
+  Budgie, LXQt, i3/polybar):
+  Run with `--tray` to keep a live color-ring icon in the system tray (left-click opens the
+  single-pane control window; middle-click toggles RGB power).
+
+Communicates with `com.local.LGUltraGearRGB` on the session D-Bus.
+"""
+
+from __future__ import annotations
+
+import argparse
+import colorsys
+import json
+import math
+import os
+import socket
+import sys
+from pathlib import Path
+
+import dbus
+from PyQt6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer
+from PyQt6.QtGui import QAction, QColor, QCursor, QGuiApplication, QIcon, QLinearGradient, QPainter, QPen, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSlider,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+BUS_NAME = "com.local.LGUltraGearRGB"
+OBJ_PATH = "/com/local/LGUltraGearRGB"
+IFACE_NAME = "com.local.LGUltraGearRGB"
+
+SWATCHES = [
+    (0, 0.0, "#ffffff"),
+    (0, 1.0, "#ff2020"),
+    (30, 1.0, "#ff8000"),
+    (120, 1.0, "#00e040"),
+    (190, 1.0, "#00d9ff"),
+    (230, 1.0, "#2050ff"),
+    (280, 1.0, "#a020ff"),
+    (330, 1.0, "#ff0060"),
+]
+
+QMK_EFFECTS = [
+    (1, "Solid Color"),
+    (2, "Breathing"),
+    (7, "Cycle All"),
+    (8, "Cycle Left-Right"),
+    (9, "Cycle Up-Down"),
+    (10, "Rainbow Chevron"),
+    (11, "Cycle Out-In"),
+    (13, "Jellybean Raindrops"),
+    (0, "Off"),
+]
+
+
+def log_sat(s: float) -> float:
+    s = max(0.0, min(1.0, float(s)))
+    return math.log1p(20.0 * s) / math.log1p(20.0)
+
+
+def hsv_to_qcolor(hue_deg: float, sat_slider: float, val: float) -> QColor:
+    r, g, b = colorsys.hsv_to_rgb(((hue_deg % 360.0) / 360.0), log_sat(sat_slider), max(0.0, min(1.0, val)))
+    return QColor(int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+
+
+def render_tray_icon(color: QColor, power_on: bool) -> QIcon:
+    pix = QPixmap(64, 64)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    ring_pen = QPen(QColor("#888899") if not power_on else QColor("#d8dee9"), 4)
+    p.setPen(ring_pen)
+    p.setBrush(QColor("#2e3440") if not power_on else color)
+    p.drawEllipse(QRectF(8, 8, 48, 48))
+    p.end()
+    return QIcon(pix)
+
+
+def get_ipc_socket_path() -> Path:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return Path(runtime) / f"lg-ultragear-rgb-ui-{os.getuid()}.sock"
+
+
+class RainbowBar(QWidget):
+    """Thin horizontal HSV spectrum strip displayed above the Hue slider."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFixedHeight(8)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        grad = QLinearGradient(0, 0, self.width(), 0)
+        stops = [
+            (0.00, "#ff0000"),
+            (0.17, "#ffff00"),
+            (0.33, "#00ff00"),
+            (0.50, "#00ffff"),
+            (0.67, "#0000ff"),
+            (0.83, "#ff00ff"),
+            (1.00, "#ff0000"),
+        ]
+        for pos, hex_col in stops:
+            grad.setColorAt(pos, QColor(hex_col))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(grad)
+        p.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 4, 4)
+        p.end()
+
+
+class ControlPanelWindow(QWidget):
+    """Single-pane dark control window for RGB, QMK keyboard, and active display brightness."""
+
+    def __init__(self, popup_mode: bool = False):
+        flags = Qt.WindowType.Window
+        if popup_mode:
+            flags = Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+        super().__init__(None, flags)
+        self.popup_mode = popup_mode
+        self.setWindowTitle("LG UltraGear RGB & Display Controls")
+        self.setObjectName("LGUltraGearPopup")
+        self.setMinimumWidth(340)
+
+        self._bus = dbus.SessionBus()
+        self._syncing = False
+        self._power = True
+        self._hue = 190.0
+        self._sat = 1.0
+        self._bri = 1.0
+        self._fading = False
+        self._period = 15.0
+        self._sync_kbd = False
+        self._kbd_bri = 0.7
+        self._hex = "00d9ff"
+        self.on_visual_state_changed = None
+
+        self._hsv_timer = QTimer(self)
+        self._hsv_timer.setSingleShot(True)
+        self._hsv_timer.setInterval(25)
+        self._hsv_timer.timeout.connect(self._commit_hsv)
+
+        self._kbd_timer = QTimer(self)
+        self._kbd_timer.setSingleShot(True)
+        self._kbd_timer.setInterval(30)
+        self._kbd_timer.timeout.connect(self._commit_kbd_bri)
+
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(1200)
+        self._poll_timer.timeout.connect(self._poll_tick)
+
+        self._apply_stylesheet()
+        self._build_ui()
+        self.refresh_all()
+
+    def _iface(self) -> dbus.Interface:
+        obj = self._bus.get_object(BUS_NAME, OBJ_PATH)
+        return dbus.Interface(obj, IFACE_NAME)
+
+    def _apply_stylesheet(self) -> None:
+        self.setStyleSheet(
+            """
+            QWidget#LGUltraGearPopup {
+                background-color: #181a20;
+                color: #e5e9f0;
+                border: 1px solid #323846;
+                border-radius: 10px;
+                font-size: 13px;
+            }
+            QLabel { color: #e5e9f0; }
+            QLabel[muted="true"] { color: #9aa3b2; font-size: 12px; }
+            QLabel[error="true"] { color: #ff6b6b; font-size: 12px; }
+            QPushButton {
+                background-color: #262b36;
+                color: #e5e9f0;
+                border: 1px solid #3b4252;
+                border-radius: 5px;
+                padding: 4px 10px;
+            }
+            QPushButton:hover { border-color: #88c0d0; }
+            QComboBox {
+                background-color: #262b36;
+                color: #e5e9f0;
+                border: 1px solid #3b4252;
+                border-radius: 5px;
+                padding: 3px 8px;
+            }
+            QFrame[line="true"] { background-color: #2d3340; max-height: 1px; }
+            """
+        )
+
+    def _sep(self) -> QFrame:
+        line = QFrame(self)
+        line.setProperty("line", True)
+        line.setFrameShape(QFrame.Shape.HLine)
+        return line
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(8)
+
+        # Header row: color dot + title + power checkbox + optional close button
+        hdr = QHBoxLayout()
+        self._dot = QLabel()
+        self._dot.setFixedSize(16, 16)
+        hdr.addWidget(self._dot)
+
+        self._title_lbl = QLabel("Hexagon RGB")
+        self._title_lbl.setStyleSheet("font-weight: bold;")
+        hdr.addWidget(self._title_lbl, 1)
+
+        self._power_chk = QCheckBox("On")
+        self._power_chk.toggled.connect(self._on_power_toggled)
+        hdr.addWidget(self._power_chk)
+
+        if self.popup_mode:
+            close_btn = QPushButton("X")
+            close_btn.setFixedWidth(28)
+            close_btn.clicked.connect(self.close)
+            hdr.addWidget(close_btn)
+        root.addLayout(hdr)
+
+        # Readout row
+        ro = QHBoxLayout()
+        self._hex_lbl = QLabel("#00D9FF")
+        self._hex_lbl.setStyleSheet("font-family: monospace;")
+        self._meta_lbl = QLabel("Hue 190 deg | 100%")
+        self._meta_lbl.setProperty("muted", True)
+        ro.addWidget(self._hex_lbl)
+        ro.addStretch(1)
+        ro.addWidget(self._meta_lbl)
+        root.addLayout(ro)
+
+        # Hue slider + rainbow bar
+        hue_lbl = QLabel("Color")
+        hue_lbl.setProperty("muted", True)
+        root.addWidget(hue_lbl)
+        root.addWidget(RainbowBar(self))
+        self._hue_slider = QSlider(Qt.Orientation.Horizontal)
+        self._hue_slider.setRange(0, 359)
+        self._hue_slider.valueChanged.connect(self._on_hsv_slider_moved)
+        root.addWidget(self._hue_slider)
+
+        # Monitor RGB Brightness
+        self._mon_rgb_hdr = QWidget()
+        mrh = QHBoxLayout(self._mon_rgb_hdr)
+        mrh.setContentsMargins(0, 0, 0, 0)
+        l1 = QLabel("Monitor RGB Brightness")
+        l1.setProperty("muted", True)
+        self._bri_val_lbl = QLabel("100%")
+        self._bri_val_lbl.setProperty("muted", True)
+        mrh.addWidget(l1)
+        mrh.addStretch(1)
+        mrh.addWidget(self._bri_val_lbl)
+        root.addWidget(self._mon_rgb_hdr)
+
+        self._bri_slider = QSlider(Qt.Orientation.Horizontal)
+        self._bri_slider.setRange(2, 100)
+        self._bri_slider.valueChanged.connect(self._on_hsv_slider_moved)
+        root.addWidget(self._bri_slider)
+
+        # Logarithmic Saturation
+        sh = QHBoxLayout()
+        l2 = QLabel("Saturation")
+        l2.setProperty("muted", True)
+        self._sat_val_lbl = QLabel("100%")
+        self._sat_val_lbl.setProperty("muted", True)
+        sh.addWidget(l2)
+        sh.addStretch(1)
+        sh.addWidget(self._sat_val_lbl)
+        root.addLayout(sh)
+
+        self._sat_slider = QSlider(Qt.Orientation.Horizontal)
+        self._sat_slider.setRange(0, 100)
+        self._sat_slider.valueChanged.connect(self._on_hsv_slider_moved)
+        root.addWidget(self._sat_slider)
+
+        # Swatches row
+        sw_row = QHBoxLayout()
+        sw_row.setSpacing(5)
+        for h_val, s_val, hex_col in SWATCHES:
+            btn = QPushButton("")
+            btn.setFixedHeight(20)
+            btn.setStyleSheet(f"background-color: {hex_col}; border: 1px solid #4c566a; border-radius: 4px;")
+            btn.clicked.connect(lambda _checked=False, hh=h_val, ss=s_val: self._apply_swatch(hh, ss))
+            sw_row.addWidget(btn)
+        root.addLayout(sw_row)
+
+        # Spectrum Fade + Period
+        fade_row = QHBoxLayout()
+        self._fade_chk = QCheckBox("Spectrum Fade")
+        self._fade_chk.toggled.connect(self._on_fade_toggled)
+        fade_row.addWidget(self._fade_chk)
+        fade_row.addStretch(1)
+        self._period_lbl = QLabel("15s")
+        self._period_lbl.setProperty("muted", True)
+        fade_row.addWidget(self._period_lbl)
+        root.addLayout(fade_row)
+
+        self._period_slider = QSlider(Qt.Orientation.Horizontal)
+        self._period_slider.setRange(5, 60)
+        self._period_slider.valueChanged.connect(self._on_period_changed)
+        root.addWidget(self._period_slider)
+
+        # QMK Keyboard container
+        self._kbd_box = QWidget()
+        kl = QVBoxLayout(self._kbd_box)
+        kl.setContentsMargins(0, 0, 0, 0)
+        kl.setSpacing(6)
+        kl.addWidget(self._sep())
+
+        self._kbd_sync_chk = QCheckBox("Sync QMK Keyboard")
+        self._kbd_sync_chk.toggled.connect(self._on_kbd_sync_toggled)
+        kl.addWidget(self._kbd_sync_chk)
+
+        kbh = QHBoxLayout()
+        kbl = QLabel("Keyboard Brightness")
+        kbl.setProperty("muted", True)
+        self._kbd_bri_lbl = QLabel("70%")
+        self._kbd_bri_lbl.setProperty("muted", True)
+        kbh.addWidget(kbl)
+        kbh.addStretch(1)
+        kbh.addWidget(self._kbd_bri_lbl)
+        kl.addLayout(kbh)
+
+        self._kbd_bri_slider = QSlider(Qt.Orientation.Horizontal)
+        self._kbd_bri_slider.setRange(0, 100)
+        self._kbd_bri_slider.valueChanged.connect(self._on_kbd_bri_moved)
+        kl.addWidget(self._kbd_bri_slider)
+
+        self._kbd_eff_row = QWidget()
+        ker = QHBoxLayout(self._kbd_eff_row)
+        ker.setContentsMargins(0, 0, 0, 0)
+        ker.addWidget(QLabel("Effect:"))
+        self._kbd_eff_combo = QComboBox()
+        for eff_id, label in QMK_EFFECTS:
+            self._kbd_eff_combo.addItem(label, eff_id)
+        self._kbd_eff_combo.activated.connect(self._on_kbd_effect_selected)
+        ker.addWidget(self._kbd_eff_combo, 1)
+        save_btn = QPushButton("Save")
+        save_btn.setToolTip("Save current lighting to keyboard EEPROM")
+        save_btn.clicked.connect(self._on_kbd_save_eeprom)
+        ker.addWidget(save_btn)
+        kl.addWidget(self._kbd_eff_row)
+        root.addWidget(self._kbd_box)
+
+        # Active Display Brightness container (populated dynamically)
+        self._displays_box = QWidget()
+        self._displays_layout = QVBoxLayout(self._displays_box)
+        self._displays_layout.setContentsMargins(0, 0, 0, 0)
+        self._displays_layout.setSpacing(6)
+        root.addWidget(self._displays_box)
+
+        # Error label
+        self._err_lbl = QLabel("")
+        self._err_lbl.setProperty("error", True)
+        self._err_lbl.setWordWrap(True)
+        self._err_lbl.hide()
+        root.addWidget(self._err_lbl)
+
+    def _set_error(self, msg: str) -> None:
+        msg = (msg or "").strip()
+        self._err_lbl.setText(msg)
+        self._err_lbl.setVisible(bool(msg))
+
+    def _update_dot(self) -> None:
+        col = hsv_to_qcolor(self._hue, self._sat, self._bri) if self._power else QColor("#444444")
+        self._dot.setStyleSheet(
+            f"background-color: {col.name()}; border: 1px solid #666e80; border-radius: 8px;"
+        )
+        self._hex_lbl.setText(col.name().upper() if self._power else "OFF")
+        self._meta_lbl.setText(f"Hue {int(round(self._hue))} deg | {int(round(self._bri * 100))}%")
+        if self.on_visual_state_changed:
+            self.on_visual_state_changed(col, self._power)
+
+    def refresh_all(self) -> None:
+        self.refresh_rgb_state()
+        self.refresh_monitors(force=True)
+        QTimer.singleShot(450, lambda: self.refresh_monitors(force=False))
+
+    def refresh_rgb_state(self) -> None:
+        try:
+            st = json.loads(str(self._iface().GetStateJson()))
+        except Exception as e:
+            self._set_error(f"Daemon unreachable: {e}")
+            return
+
+        self._syncing = True
+        has_lg = st.get("has_lg_rgb", True)
+        kbd_present = bool(st.get("kbd_present", False))
+        kbd_name = st.get("kbd_name") or "QMK Keyboard"
+
+        self._power = bool(st.get("power", True))
+        self._hue = float(st.get("hue", 190.0))
+        self._sat = float(st.get("saturation", 1.0))
+        self._bri = float(st.get("brightness", 1.0))
+        self._fading = bool(st.get("fading", False))
+        self._period = float(st.get("period", 15.0))
+        self._sync_kbd = bool(st.get("sync_keyboard", False))
+        self._kbd_bri = float(st.get("kbd_brightness", 0.7))
+
+        self._title_lbl.setText("Hexagon RGB" if has_lg else kbd_name)
+        self._mon_rgb_hdr.setVisible(has_lg)
+        self._bri_slider.setVisible(has_lg)
+        self._power_chk.setChecked(self._power)
+        self._hue_slider.setValue(int(round(self._hue)) % 360)
+        self._bri_slider.setValue(max(2, int(round(self._bri * 100))))
+        self._bri_val_lbl.setText(f"{int(round(self._bri * 100))}%")
+        self._sat_slider.setValue(int(round(self._sat * 100)))
+        self._sat_val_lbl.setText(f"{int(round(self._sat * 100))}%")
+
+        self._fade_chk.setChecked(self._fading)
+        self._period_slider.setVisible(self._fading)
+        self._period_lbl.setVisible(self._fading)
+        self._period_slider.setValue(int(round(self._period)))
+        self._period_lbl.setText(f"{int(round(self._period))}s")
+
+        self._kbd_box.setVisible(kbd_present)
+        self._kbd_sync_chk.setText(f"Sync {kbd_name}")
+        self._kbd_sync_chk.setChecked(self._sync_kbd)
+        self._kbd_bri_slider.setValue(int(round(self._kbd_bri * 100)))
+        self._kbd_bri_lbl.setText(f"{int(round(self._kbd_bri * 100))}%")
+        self._kbd_eff_row.setVisible(kbd_present and not self._sync_kbd)
+
+        eff_id = int(st.get("kbd_effect", 1))
+        for i in range(self._kbd_eff_combo.count()):
+            if self._kbd_eff_combo.itemData(i) == eff_id:
+                self._kbd_eff_combo.setCurrentIndex(i)
+                break
+
+        self._update_dot()
+        self._set_error(st.get("error", ""))
+        self._syncing = False
+
+    def refresh_monitors(self, force: bool = False) -> None:
+        try:
+            monitors = json.loads(str(self._iface().GetAllMonitorsJson(bool(force))))
+        except Exception:
+            return
+
+        # Clear existing dynamic display widgets
+        while self._displays_layout.count():
+            item = self._displays_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        for mon in monitors:
+            mon_id = mon.get("id", "")
+            name = mon.get("name", "Display")
+            bri = int(mon.get("brightness", 50))
+            if bri < 0:
+                bri = 50
+
+            card = QWidget(self._displays_box)
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(0, 0, 0, 0)
+            cl.setSpacing(4)
+            cl.addWidget(self._sep())
+
+            hr = QHBoxLayout()
+            nl = QLabel(name)
+            nl.setStyleSheet("font-weight: bold;")
+            vl = QLabel(f"{bri}%")
+            vl.setProperty("muted", True)
+            hr.addWidget(nl, 1)
+            hr.addWidget(vl)
+            cl.addLayout(hr)
+
+            sl = QSlider(Qt.Orientation.Horizontal)
+            sl.setRange(0, 100)
+            sl.setValue(bri)
+
+            deb = QTimer(card)
+            deb.setSingleShot(True)
+            deb.setInterval(85)
+
+            def make_handlers(m_id: str, val_lbl: QLabel, slider: QSlider, timer: QTimer):
+                def on_val(v: int) -> None:
+                    val_lbl.setText(f"{v}%")
+                    timer.start()
+
+                def on_commit() -> None:
+                    try:
+                        err = str(self._iface().SetMonitorProperty(m_id, "brightness", int(slider.value())))
+                        if err:
+                            self._set_error(err)
+                    except Exception as e:
+                        self._set_error(str(e))
+
+                slider.valueChanged.connect(on_val)
+                timer.timeout.connect(on_commit)
+
+            make_handlers(mon_id, vl, sl, deb)
+            cl.addWidget(sl)
+            self._displays_layout.addWidget(card)
+
+        self.adjustSize()
+
+    # ------------------------------------------------------------------
+    # Event handlers
+    # ------------------------------------------------------------------
+
+    def _on_power_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        self._power = checked
+        self._update_dot()
+        try:
+            self._set_error(str(self._iface().SetPower(bool(checked))))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _on_hsv_slider_moved(self) -> None:
+        if self._syncing:
+            return
+        self._hue = float(self._hue_slider.value())
+        self._bri = self._bri_slider.value() / 100.0
+        self._sat = self._sat_slider.value() / 100.0
+        self._bri_val_lbl.setText(f"{self._bri_slider.value()}%")
+        self._sat_val_lbl.setText(f"{self._sat_slider.value()}%")
+        self._power = True
+        self._fading = False
+        self._syncing = True
+        self._power_chk.setChecked(True)
+        self._fade_chk.setChecked(False)
+        self._period_slider.setVisible(False)
+        self._period_lbl.setVisible(False)
+        self._syncing = False
+        self._update_dot()
+        self._hsv_timer.start()
+
+    def _commit_hsv(self) -> None:
+        try:
+            if self._fading:
+                err = str(self._iface().SetFade(True, float(self._period), float(self._bri)))
+            else:
+                err = str(self._iface().SetHSV(float(self._hue), float(self._sat), float(self._bri)))
+            self._set_error(err)
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _apply_swatch(self, hue_val: float, sat_val: float) -> None:
+        self._syncing = True
+        self._hue = hue_val
+        self._sat = sat_val
+        self._hue_slider.setValue(int(hue_val))
+        self._sat_slider.setValue(int(round(sat_val * 100)))
+        self._sat_val_lbl.setText(f"{int(round(sat_val * 100))}%")
+        self._power = True
+        self._fading = False
+        self._power_chk.setChecked(True)
+        self._fade_chk.setChecked(False)
+        self._period_slider.setVisible(False)
+        self._period_lbl.setVisible(False)
+        self._syncing = False
+        self._update_dot()
+        self._commit_hsv()
+
+    def _on_fade_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        self._fading = checked
+        if checked:
+            self._power = True
+            self._syncing = True
+            self._power_chk.setChecked(True)
+            self._syncing = False
+        self._period_slider.setVisible(checked)
+        self._period_lbl.setVisible(checked)
+        self.adjustSize()
+        try:
+            self._set_error(str(self._iface().SetFade(bool(checked), float(self._period), float(self._bri))))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _on_period_changed(self, val: int) -> None:
+        if self._syncing:
+            return
+        self._period = float(val)
+        self._period_lbl.setText(f"{val}s")
+        if self._fading:
+            self._hsv_timer.start()
+
+    def _on_kbd_sync_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        self._sync_kbd = checked
+        self._kbd_eff_row.setVisible(not checked)
+        self.adjustSize()
+        try:
+            self._set_error(str(self._iface().SetKeyboardSync(bool(checked))))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _on_kbd_bri_moved(self, val: int) -> None:
+        if self._syncing:
+            return
+        self._kbd_bri = val / 100.0
+        self._kbd_bri_lbl.setText(f"{val}%")
+        self._kbd_timer.start()
+
+    def _commit_kbd_bri(self) -> None:
+        try:
+            self._set_error(str(self._iface().SetKeyboardBrightness(float(self._kbd_bri))))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _on_kbd_effect_selected(self, idx: int) -> None:
+        eff_id = int(self._kbd_eff_combo.itemData(idx))
+        try:
+            self._set_error(str(self._iface().SetKeyboardEffect(eff_id, 0.5)))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _on_kbd_save_eeprom(self) -> None:
+        try:
+            self._set_error(str(self._iface().SaveKeyboardEEPROM()))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _poll_tick(self) -> None:
+        if self.isVisible() and self._fading and not self._hue_slider.isSliderDown():
+            self.refresh_rgb_state()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._poll_timer.start()
+
+    def hideEvent(self, event) -> None:
+        self._poll_timer.stop()
+        super().hideEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and self.popup_mode:
+            self.close()
+            return
+        super().keyPressEvent(event)
+
+    def event(self, ev) -> bool:
+        if self.popup_mode and ev.type() == QEvent.Type.WindowDeactivate:
+            self.close()
+        return super().event(ev)
+
+
+def run_popup_toggle() -> int:
+    """Toggle a single floating popover instance using a local Unix domain socket."""
+    sock_path = get_ipc_socket_path()
+    if sock_path.exists():
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+                client.sendto(b"CLOSE", str(sock_path))
+                return 0
+        except OSError:
+            sock_path.unlink(missing_ok=True)
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    server.bind(str(sock_path))
+    server.setblocking(False)
+
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("lg-ultragear-rgb-popup")
+    win = ControlPanelWindow(popup_mode=True)
+
+    # Position near mouse cursor on X11; Wayland compositors apply window rules on app_id.
+    pos = QCursor.pos()
+    screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+    win.adjustSize()
+    if screen and not pos.isNull():
+        geo = screen.availableGeometry()
+        x = max(geo.left() + 8, min(pos.x() - win.width() // 2, geo.right() - win.width() - 8))
+        y = max(geo.top() + 8, min(pos.y() + 12, geo.bottom() - win.height() - 8))
+        win.move(QPoint(x, y))
+
+    ipc_timer = QTimer()
+    ipc_timer.setInterval(80)
+
+    def check_ipc() -> None:
+        try:
+            data = server.recv(32)
+            if data == b"CLOSE":
+                app.quit()
+        except BlockingIOError:
+            pass
+
+    ipc_timer.timeout.connect(check_ipc)
+    ipc_timer.start()
+
+    try:
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return app.exec()
+    finally:
+        server.close()
+        sock_path.unlink(missing_ok=True)
+
+
+def run_tray() -> int:
+    """Run as a persistent StatusNotifier / XEmbed system tray applet."""
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setDesktopFileName("lg-ultragear-rgb-tray")
+
+    win = ControlPanelWindow(popup_mode=True)
+    tray = QSystemTrayIcon(render_tray_icon(QColor("#00d9ff"), True), app)
+    tray.setToolTip("LG UltraGear RGB & Display Controls")
+
+    def on_visual(col: QColor, power: bool) -> None:
+        tray.setIcon(render_tray_icon(col, power))
+
+    win.on_visual_state_changed = on_visual
+    win.refresh_rgb_state()
+
+    menu = QMenu()
+    act_open = QAction("Open Controls", menu)
+    act_power = QAction("Toggle RGB Power", menu)
+    act_quit = QAction("Quit", menu)
+
+    def toggle_window() -> None:
+        if win.isVisible():
+            win.hide()
+        else:
+            win.refresh_all()
+            pos = QCursor.pos()
+            screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+            win.adjustSize()
+            if screen and not pos.isNull():
+                geo = screen.availableGeometry()
+                x = max(geo.left() + 8, min(pos.x() - win.width() // 2, geo.right() - win.width() - 8))
+                y = max(geo.top() + 8, min(pos.y() + 12, geo.bottom() - win.height() - 8))
+                win.move(QPoint(x, y))
+            win.show()
+            win.raise_()
+            win.activateWindow()
+
+    def toggle_power() -> None:
+        win._on_power_toggled(not win._power)
+        win.refresh_rgb_state()
+
+    act_open.triggered.connect(toggle_window)
+    act_power.triggered.connect(toggle_power)
+    act_quit.triggered.connect(app.quit)
+    menu.addAction(act_open)
+    menu.addAction(act_power)
+    menu.addSeparator()
+    menu.addAction(act_quit)
+    tray.setContextMenu(menu)
+
+    def on_activated(reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            toggle_window()
+        elif reason == QSystemTrayIcon.ActivationReason.MiddleClick:
+            toggle_power()
+
+    tray.activated.connect(on_activated)
+    tray.show()
+    return app.exec()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="PyQt6 control popover and system tray UI for LG UltraGear RGB.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--toggle", action="store_true", help="Toggle floating popover (for Waybar / Hyprland / Sway)")
+    group.add_argument("--tray", action="store_true", help="Run persistent system tray icon (XFCE / Cinnamon / i3 / Waybar tray)")
+    args = parser.parse_args()
+
+    if args.tray:
+        return run_tray()
+    return run_popup_toggle()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

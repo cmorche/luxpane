@@ -1,0 +1,21 @@
+/* Add to ~/.config/waybar/style.css */
+#custom-lg-rgb {
+    padding: 0 10px;
+    margin: 2px 4px;
+    border-radius: 6px;
+    background-color: rgba(38, 43, 54, 0.85);
+    color: #e5e9f0;
+}
+
+#custom-lg-rgb.on {
+    border-bottom: 2px solid #88c0d0;
+}
+
+#custom-lg-rgb.fading {
+    border-bottom: 2px solid #b48ead;
+}
+
+#custom-lg-rgb.off,
+#custom-lg-rgb.disconnected {
+    color: #7b8394;
+}

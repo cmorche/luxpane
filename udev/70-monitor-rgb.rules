@@ -1,0 +1,21 @@
+# Udev rules granting logged-in seat users (TAG+="uaccess") non-root access to
+# monitor control endpoints and QMK Raw HID keyboards.
+#
+# IMPORTANT: Keep the `70-` prefix so systemd processes this file before
+# `73-seat-late.rules`, which applies the `uaccess` ACLs.
+
+# LG UltraGear / UltraFine Monitor Controls (Hexagon/Sphere RGB + USB HID-I2C DDC/CI)
+KERNEL=="hidraw*", ATTRS{idVendor}=="043e", ATTRS{idProduct}=="9a8a", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="043e", ATTRS{idProduct}=="9a57", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="043e", ATTRS{idProduct}=="9a39", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="043e", ATTRS{idProduct}=="9a40", MODE="0660", TAG+="uaccess"
+
+# Gigabyte M-Series USB Billboard OSD / KVM Controller
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2109", ATTRS{idProduct}=="8883", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2109", ATTRS{idProduct}=="8884", MODE="0660", TAG+="uaccess"
+
+# Keychron QMK / VIA / Vial Keyboards (VID 0x3434)
+KERNEL=="hidraw*", ATTRS{idVendor}=="3434", MODE="0660", TAG+="uaccess"
+
+# Standard I2C display buses for ddcutil
+KERNEL=="i2c-[0-9]*", SUBSYSTEM=="i2c-dev", MODE="0660", TAG+="uaccess"

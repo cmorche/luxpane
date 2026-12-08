@@ -1,0 +1,88 @@
+# LG UltraGear RGB, QMK Keyboard Sync, and Unified Linux Display Controls
+
+A cross-desktop Linux lighting and display brightness suite featuring zero-dependency hardware drivers, a session D-Bus daemon, native panel widgets for **KDE Plasma 6**, **GNOME Shell**, **Hyprland / Sway / Niri (Waybar)**, and **XFCE / Cinnamon / COSMIC / i3 (System Tray)**, plus **OpenRGB** and **SignalRGB** implementations.
+
+## Supported Hardware & Protocols
+
+1. **LG UltraGear Rear Hexagon / Sphere RGB Lighting**
+   - USB VID `0x043E`, PID `0x9A8A` (Interface 1, Usage Page `0xFF01`, 64-byte `SC...ED` frames with CRC-8) and PID `0x9A57` (38GL950G).
+   - Verified on LG UltraGear 27GS95QE-B. Supports power control, static slots 1-4, software brightness scaling, perceptual logarithmic saturation (`log(1 + 20s) / log(21)`), and host-driven Spectrum Fade.
+2. **QMK / VIA / Vial / SignalRGB Keyboards**
+   - Auto-discovers any QMK Raw HID keyboard (`Usage Page 0xFF60`, `Usage 0x61`, e.g., Keychron K/Q/V Pro) without hardcoded VID/PIDs.
+   - Auto-probes **VIA v11/v12 Custom Lighting** (RGB Matrix channel `0x03`, RGBlight `0x02`, Backlight `0x01`), **VialRGB**, **QMK SignalRGB Pass-Through**, and **VIA Legacy**.
+   - Syncs hue/saturation/fade with the monitor while maintaining an **independent Keyboard Brightness** slider, and restores pre-sync QMK animations (or lets you pick hardware effects + save to EEPROM) when unsynced.
+3. **Unified Multi-Backend Display Brightness & VCP Engine (`monitor_control.py`)**
+   - **`ddcutil`** (`/dev/i2c-*`) -- batched VESA DDC/CI queries for any standard external monitor.
+   - **LG USB HID-I2C** (`043e:9a8a` / `9a39` / `9a40`, Usage Page `0xFF00`) -- tunnels full DDC/CI over USB, bypassing DisplayPort MST hub and Thunderbolt dock limitations.
+   - **Gigabyte USB Billboard** (`2109:8883`) -- USB control-transfer OSD/KVM driver for M-series panels (with automatic echo validation for pure Billboard `2109:8884` revisions).
+   - **KDE `org.kde.ScreenBrightness`**, **GNOME `org.gnome.SettingsDaemon.Power.Screen`**, and **`systemd-logind` / `brightnessctl`** -- seamless Wayland/HDR and internal panel brightness integration across every Linux desktop.
+
+## Desktop Environments Supported
+
+| Desktop / Compositor | Frontend Component | Install Command |
+|---|---|---|
+| **KDE Plasma 6** | Native QML Plasmoid (`plasmoid/`) | `./install.sh --kde` |
+| **GNOME 45 - 48+** | Native ESM Shell Extension (`gnome-extension/`) | `./install.sh --gnome` |
+| **Arch / Hyprland / Sway / Niri** | Waybar Module + Floating Popover (`waybar/` + `desktop_ui/`) | `./install.sh --waybar` |
+| **XFCE / Cinnamon / MATE / COSMIC / i3** | StatusNotifier / XEmbed Tray (`desktop_ui/rgb_control_ui.py --tray`) | `./install.sh --tray` |
+| **OpenRGB (Linux / Windows)** | Native C++ `RGBController` (`openrgb/`) | See `openrgb/README.md` |
+| **SignalRGB (Windows)** | Custom HID Plugin (`signalrgb/LG_27GS95QE.js`) | See `signalrgb/README.md` |
+
+## Repository Structure
+
+```text
+.
+|-- lg_rgb.py               # LG UltraGear USB HID RGB CLI & persistent device driver
+|-- qmk_srgb.py             # Multi-protocol QMK / VIA / Vial / SignalRGB keyboard driver & CLI
+|-- monitor_control.py      # Unified multi-backend display brightness & DDC/CI engine
+|-- lg_monitor_ddc.py       # LG USB HID-to-I2C DDC/CI bridge CLI & driver
+|-- gigabyte_m27q.py        # Gigabyte USB Billboard control-transfer CLI & driver
+|-- lg_rgb_daemon.py        # Session D-Bus service (com.local.LGUltraGearRGB)
+|-- plasmoid/               # KDE Plasma 6 single-pane panel applet
+|-- gnome-extension/        # GNOME Shell 45-48+ top-bar extension
+|-- waybar/                 # Waybar custom module & Hyprland/Sway window rules
+|-- desktop_ui/             # Universal PyQt6 floating popover & system tray applet
+|-- openrgb/                # OpenRGB C++ controller reference implementation
+|-- signalrgb/              # SignalRGB Windows JavaScript HID plugin
+|-- udev/                   # Linux udev uaccess rules (hidraw, usb, i2c-dev)
+|-- systemd/                # User systemd unit templates
+`-- install.sh              # Cross-desktop installer script
+```
+
+## Quick Start
+
+1. **Install Linux udev rules** (grants non-root access to `/dev/hidraw*`, `/dev/bus/usb/*`, and `/dev/i2c-*`):
+   ```bash
+   sudo cp udev/70-monitor-rgb.rules /etc/udev/rules.d/70-monitor-rgb.rules
+   sudo udevadm control --reload-rules
+   sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=i2c-dev
+   ```
+2. **Run the installer** (auto-detects `$XDG_CURRENT_DESKTOP`, or pass `--kde`, `--gnome`, `--waybar`, or `--tray`):
+   ```bash
+   chmod +x install.sh
+   ./install.sh
+   ```
+
+## CLI Usage Examples
+
+```bash
+# LG UltraGear rear RGB lighting
+python3 lg_rgb.py on
+python3 lg_rgb.py off
+python3 lg_rgb.py color 00d9ff --brightness 0.6
+python3 lg_rgb.py fade --period 20 --brightness 0.8
+
+# QMK / VIA / Vial / SignalRGB keyboards
+python3 qmk_srgb.py list
+python3 qmk_srgb.py info
+python3 qmk_srgb.py color 00d9ff --brightness 0.7
+python3 qmk_srgb.py effect rainbow_chevron --speed 0.5
+
+# Unified display brightness & VCP controls
+python3 monitor_control.py list
+python3 monitor_control.py set <monitor_id> brightness 50
+```
+
+## License
+
+MIT License. See `LICENSE`.

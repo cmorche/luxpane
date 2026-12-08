@@ -1,0 +1,57 @@
+.lg-rgb-panel-box {
+    spacing: 5px;
+    padding: 0 2px;
+}
+
+.lg-rgb-panel-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    margin-top: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.lg-rgb-header-label {
+    font-weight: bold;
+}
+
+.lg-rgb-mono-label {
+    font-family: monospace;
+    font-size: 0.9em;
+    opacity: 0.85;
+}
+
+.lg-rgb-section-label {
+    font-size: 0.88em;
+    opacity: 0.75;
+}
+
+.lg-rgb-hue-strip {
+    height: 6px;
+    border-radius: 3px;
+    margin: 2px 14px 4px 14px;
+    background-gradient-direction: horizontal;
+    background-gradient-start: #ff0000;
+    background-gradient-end: #ff00ff;
+}
+
+.lg-rgb-swatch-box {
+    spacing: 6px;
+    padding: 2px 4px;
+}
+
+.lg-rgb-swatch-btn {
+    height: 18px;
+    min-width: 24px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+.lg-rgb-swatch-btn:hover {
+    border: 1px solid rgba(255, 255, 255, 0.85);
+}
+
+.lg-rgb-error-label {
+    color: #ff6b6b;
+    font-size: 0.85em;
+}

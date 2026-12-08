@@ -1,0 +1,14 @@
+// Add "custom/lg-rgb" to modules-right in ~/.config/waybar/config.jsonc
+{
+    "custom/lg-rgb": {
+        "format": "{}",
+        "return-type": "json",
+        "interval": 2,
+        "exec": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py",
+        "on-click": "/usr/bin/python3 __INSTALL_DIR__/desktop_ui/rgb_control_ui.py --toggle",
+        "on-click-middle": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py --toggle-power",
+        "on-click-right": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py --toggle-fade",
+        "on-scroll-up": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py --bri-up",
+        "on-scroll-down": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py --bri-down"
+    }
+}

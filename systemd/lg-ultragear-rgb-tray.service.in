@@ -1,0 +1,13 @@
+[Unit]
+Description=LG UltraGear RGB & Display Controls System Tray Applet
+After=graphical-session.target lg-ultragear-rgb.service
+Requires=lg-ultragear-rgb.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 __INSTALL_DIR__/desktop_ui/rgb_control_ui.py --tray
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

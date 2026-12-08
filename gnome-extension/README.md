@@ -1,0 +1,28 @@
+# GNOME Shell Extension (`lg-ultragear-rgb@16bit.io`)
+
+Native ESModule GNOME Shell extension targeting GNOME 45, 46, 47, and 48+.
+
+## Features
+
+- Adds a color-status icon + live RGB indicator dot to the GNOME Shell top bar (middle-click toggles RGB power).
+- Single-pane popup menu matching the KDE Plasma 6 widget:
+  - Hexagon RGB master switch and `#RRGGBB` readout.
+  - Hue, Monitor RGB Brightness, and logarithmic Saturation sliders.
+  - 8 quick preset color swatches and Spectrum Fade toggle + Cycle Period slider.
+  - Auto-detected QMK keyboard sync toggle, independent Keyboard Brightness slider, and standalone QMK Hardware Effect submenu (with EEPROM save).
+  - Dynamic Screen Brightness slider rows for each active external display.
+- Uses asynchronous `Gio.DBus.session.call` requests against `com.local.LGUltraGearRGB` with single-in-flight throttling so the GNOME Shell compositor thread never blocks.
+
+## Installation
+
+From the repository root:
+
+```bash
+./install.sh --gnome
+```
+
+On Wayland GNOME sessions, log out and log back in once so GNOME Shell discovers the newly installed extension directory (`~/.local/share/gnome-shell/extensions/lg-ultragear-rgb@16bit.io`), then enable it:
+
+```bash
+gnome-extensions enable lg-ultragear-rgb@16bit.io
+```

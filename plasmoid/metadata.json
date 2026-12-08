@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Local"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Control LG UltraGear 27GS95QE-B rear Hexagon RGB lighting",
+        "Icon": "preferences-desktop-color",
+        "Id": "com.local.lgultragearrgb",
+        "License": "MIT",
+        "Name": "LG UltraGear RGB",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
