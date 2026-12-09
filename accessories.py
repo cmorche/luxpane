@@ -224,12 +224,57 @@ class HomeAssistantRestTarget(AccessoryTarget):
 
 
 class HomeAssistantMqttTarget(AccessoryTarget):
-    """Home Assistant / ESPHome MQTT JSON light schema target."""
+    """Home Assistant / ESPHome MQTT JSON light schema target with persistent TCP session."""
+
+    def __init__(self, cfg: dict[str, Any]):
+        super().__init__(cfg)
+        self._sock: socket.socket | None = None
+        self._last_ping = 0.0
+
+    def _connect(self, host: str, port: int, username: str, password: str, timeout: float = 2.0) -> socket.socket:
+        client_id = f"luxpane-{self.id[:12]}-{int(time.time()) % 10000}"
+        flags = 0x02  # Clean session
+        payload_parts = [_mqtt_encode_str(client_id)]
+        if username:
+            flags |= 0x80
+            payload_parts.append(_mqtt_encode_str(username))
+            if password:
+                flags |= 0x40
+                payload_parts.append(_mqtt_encode_str(password))
+
+        var_header = _mqtt_encode_str("MQTT") + bytes([0x04, flags]) + struct.pack("!H", 60)
+        connect_body = var_header + b"".join(payload_parts)
+        connect_pkt = bytes([0x10]) + _mqtt_encode_remaining_length(len(connect_body)) + connect_body
+
+        sock = socket.create_connection((host, int(port)), timeout=timeout)
+        sock.settimeout(timeout)
+        sock.sendall(connect_pkt)
+        connack = sock.recv(4)
+        if len(connack) < 4 or connack[0] != 0x20 or connack[3] != 0x00:
+            sock.close()
+            code = connack[3] if len(connack) >= 4 else -1
+            raise RuntimeError(f"MQTT CONNACK rejected (code {code})")
+        self._last_ping = time.monotonic()
+        return sock
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.sendall(bytes([0xE0, 0x00]))
+            except OSError:
+                pass
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
 
     def send_state(self, power: bool, r: int, g: int, b: int, brightness: float) -> None:
         host = str(self.cfg.get("host", "")).strip()
         port = int(self.cfg.get("port", 1883))
         topic = str(self.cfg.get("topic", "")).strip()
+        username = str(self.cfg.get("username", ""))
+        password = str(self.cfg.get("password", ""))
         if not host or not topic:
             raise ValueError("MQTT host and topic are required")
 
@@ -237,14 +282,22 @@ class HomeAssistantMqttTarget(AccessoryTarget):
         if power:
             payload["brightness"] = max(1, min(255, int(round(brightness * 255))))
             payload["color"] = {"r": int(r), "g": int(g), "b": int(b)}
-        mqtt_publish_once(
-            host=host,
-            port=port,
-            topic=topic,
-            payload=json.dumps(payload).encode("utf-8"),
-            username=str(self.cfg.get("username", "")),
-            password=str(self.cfg.get("password", "")),
-        )
+        pub_body = _mqtt_encode_str(topic) + json.dumps(payload).encode("utf-8")
+        pub_pkt = bytes([0x30]) + _mqtt_encode_remaining_length(len(pub_body)) + pub_body
+
+        for attempt in range(2):
+            try:
+                if self._sock is None:
+                    self._sock = self._connect(host, port, username, password)
+                elif (time.monotonic() - self._last_ping) > 40.0:
+                    self._sock.sendall(bytes([0xC0, 0x00]))  # PINGREQ keepalive
+                    self._last_ping = time.monotonic()
+                self._sock.sendall(pub_pkt)
+                return
+            except OSError:
+                self.close()
+                if attempt == 1:
+                    raise
 
 
 def _build_target(cfg: dict[str, Any]) -> AccessoryTarget | None:
@@ -407,6 +460,36 @@ class AccessoryManager:
     def close(self) -> None:
         self._stop = True
         self._event.set()
+        with self._lock:
+            for t in self._targets.values():
+                if hasattr(t, "close"):
+                    t.close()
+
+    def export_overrides(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {
+                acc_id: {
+                    "power": t.power,
+                    "sync": t.sync,
+                    "brightness": round(t.brightness, 3),
+                }
+                for acc_id, t in self._targets.items()
+            }
+
+    def apply_overrides(self, overrides: dict[str, Any]) -> None:
+        if not isinstance(overrides, dict):
+            return
+        with self._lock:
+            for acc_id, ov in overrides.items():
+                t = self._targets.get(str(acc_id))
+                if t is None or not isinstance(ov, dict):
+                    continue
+                if "power" in ov:
+                    t.power = bool(ov["power"])
+                if "sync" in ov:
+                    t.sync = bool(ov["sync"])
+                if "brightness" in ov:
+                    t.brightness = max(0.0, min(1.0, float(ov["brightness"])))
 
 
 def main() -> int:
@@ -436,6 +519,10 @@ def main() -> int:
 
     if args.cmd == "test":
         hx = args.hex_color.lstrip("#")
+        if len(hx) != 6 or any(c not in "0123456789abcdefABCDEF" for c in hx):
+            print(f"Invalid RRGGBB hex color: {args.hex_color}")
+            mgr.close()
+            return 2
         r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
         with mgr._lock:
             targets = list(mgr._targets.values())

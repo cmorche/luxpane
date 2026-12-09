@@ -892,6 +892,13 @@ PlasmoidItem {
                     spacing: Kirigami.Units.smallSpacing
                     property real localBri: modelData.brightness !== undefined ? modelData.brightness : 0.8
 
+                    Timer {
+                        id: accBriDebounce
+                        interval: 65
+                        repeat: false
+                        onTriggered: root.sendAccessoryBrightness(modelData.id, accSection.localBri)
+                    }
+
                     Kirigami.Separator { Layout.fillWidth: true }
 
                     RowLayout {
@@ -921,14 +928,20 @@ PlasmoidItem {
                             onToggled: root.sendAccessorySync(modelData.id, checked)
                         }
                         PlasmaComponents.Slider {
+                            id: accSlider
                             Layout.fillWidth: true
                             from: 0.05
                             to: 1.0
                             stepSize: 0.02
-                            value: accSection.localBri
+                            Binding {
+                                target: accSlider
+                                property: "value"
+                                value: accSection.localBri
+                                when: !accSlider.pressed
+                            }
                             onMoved: {
                                 accSection.localBri = value
-                                root.sendAccessoryBrightness(modelData.id, value)
+                                accBriDebounce.restart()
                             }
                         }
                     }

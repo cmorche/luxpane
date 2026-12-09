@@ -1,6 +1,6 @@
 # Universal PyQt6 Control Popover & System Tray Applet
 
-`rgb_control_ui.py` provides a single-pane desktop UI for environments outside KDE Plasma and GNOME:
+`rgb_control_ui.py` provides the LuxPane single-pane desktop UI (Scene Presets, Display RGB, Ambient Mode, independent QMK keyboard, dynamic WLED / Home Assistant accessories, per-display brightness sliders, and Lock Auto-Off) for environments outside KDE Plasma and GNOME:
 
 1. **Floating Popover Mode (`--toggle`):**
    - Ideal for **Waybar** (Hyprland, Sway, Niri, River), **Polybar**, **rofi/wofi** scripts, or WM keybindings.

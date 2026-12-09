@@ -192,6 +192,8 @@ class LGRGBService(dbus.service.Object):
                     if isinstance(sc, dict):
                         merged[str(sid)] = dict(sc)
                 self.scenes = merged
+            if isinstance(data.get("accessory_overrides"), dict):
+                self._accessories.apply_overrides(data["accessory_overrides"])
         except Exception:
             pass
 
@@ -222,6 +224,7 @@ class LGRGBService(dbus.service.Object):
                 "kbd_speed": round(self.kbd_speed, 3),
                 "auto_off_on_lock": self.auto_off_on_lock,
                 "scenes": self.scenes,
+                "accessory_overrides": self._accessories.export_overrides(),
             }
             tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             os.replace(tmp_path, STATE_FILE)
@@ -333,8 +336,10 @@ class LGRGBService(dbus.service.Object):
 
     def _on_prepare_for_sleep(self, sleeping: bool) -> None:
         if bool(sleeping):
-            # Entering sleep: pause fade timer and release HID fds before USB bus suspend.
+            # Entering sleep: pause fade/ambient timers and release HID fds before USB bus suspend.
             self._stop_fade_timer()
+            if self.ambient:
+                self._ambient_sampler.stop()
             self._lg_dev.close()
             self._kbd_dev.close()
             self._mode_active = False
@@ -355,7 +360,9 @@ class LGRGBService(dbus.service.Object):
         # Re-apply Display RGB
         if self.power:
             self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["on"])
-            if self.fading:
+            if self.ambient:
+                self._ambient_sampler.start()
+            elif self.fading:
                 self._start_fade_timer()
             else:
                 self._apply_display_hsv(force=True)
@@ -915,17 +922,23 @@ class LGRGBService(dbus.service.Object):
     @dbus.service.method(IFACE_NAME, in_signature="sb", out_signature="s")
     def SetAccessoryPower(self, acc_id: str, enabled: bool) -> str:
         ok = self._accessories.set_accessory_power(str(acc_id), bool(enabled))
+        if ok:
+            self._schedule_save_state()
         return "" if ok else f"Unknown accessory: {acc_id}"
 
     @dbus.service.method(IFACE_NAME, in_signature="sb", out_signature="s")
     def SetAccessorySync(self, acc_id: str, sync: bool) -> str:
         rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
         ok = self._accessories.set_accessory_sync(str(acc_id), bool(sync), rgb, self.power)
+        if ok:
+            self._schedule_save_state()
         return "" if ok else f"Unknown accessory: {acc_id}"
 
     @dbus.service.method(IFACE_NAME, in_signature="sd", out_signature="s")
     def SetAccessoryBrightness(self, acc_id: str, brightness: float) -> str:
         ok = self._accessories.set_accessory_brightness(str(acc_id), float(brightness), self.power)
+        if ok:
+            self._schedule_save_state()
         return "" if ok else f"Unknown accessory: {acc_id}"
 
 

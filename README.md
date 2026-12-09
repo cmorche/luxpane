@@ -54,6 +54,10 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
 |-- monitor_control.py      # Unified multi-backend display brightness & DDC/CI engine
 |-- lg_monitor_ddc.py       # LG USB HID-to-I2C DDC/CI bridge CLI & driver
 |-- gigabyte_m27q.py        # Gigabyte USB Billboard control-transfer CLI & driver
+|-- accessories.py          # Async WLED, Home Assistant REST, and MQTT 3.1.1 accessory driver
+|-- accessories.example.json# Sample ~/.config/luxpane/accessories.json configuration
+|-- ambient_wayland.py      # XDG ScreenCast Portal + GStreamer PipeWire ambient color engine
+|-- luxpane_cli.py          # D-Bus CLI for hotkeys (scenes, ambient mode, lock auto-off)
 |-- lg_rgb_daemon.py        # Session D-Bus service (com.local.LGUltraGearRGB)
 |-- plasmoid/               # KDE Plasma 6 single-pane panel applet
 |-- gnome-extension/        # GNOME Shell 45-48+ top-bar extension

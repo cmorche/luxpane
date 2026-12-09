@@ -324,6 +324,8 @@ class WaylandAmbientSampler:
         self._emit_state(False, "PipeWire stream ended")
 
     def _on_new_sample(self, sink) -> int:
+        if not self._active:
+            return Gst.FlowReturn.OK
         sample = sink.emit("pull-sample")
         if sample is None:
             return Gst.FlowReturn.OK
@@ -353,9 +355,11 @@ class WaylandAmbientSampler:
 
         sr, sg, sb = self._smooth_rgb
         h, s, v = colorsys.rgb_to_hsv(sr, sg, sb)
-        # Boost saturation slightly so ambient glow looks vivid on rear LEDs
-        s_boost = min(1.0, s * 1.15)
-        GLib.idle_add(self._on_color, h * 360.0, s_boost, v)
+        # Convert linear screen saturation to LuxPane's inverse-log slider scale so
+        # log_saturation(s_slider) reproduces accurate screen saturation without double-boosting.
+        s_target = min(1.0, s * 1.1)
+        s_slider = max(0.0, min(1.0, (21.0 ** s_target - 1.0) / 20.0))
+        GLib.idle_add(self._on_color, h * 360.0, s_slider, v)
         return Gst.FlowReturn.OK
 
     def stop(self) -> None:

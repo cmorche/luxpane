@@ -147,6 +147,8 @@ class ControlPanelWindow(QWidget):
         self._sat = 1.0
         self._bri = 1.0
         self._fading = False
+        self._ambient = False
+        self._acc_widgets: dict[str, dict] = {}
         self._period = 15.0
         self._kbd_power = True
         self._sync_kbd = False
@@ -496,11 +498,30 @@ class ControlPanelWindow(QWidget):
             self._set_error(str(e))
 
     def _render_accessories(self, acc_list: list[dict]) -> None:
+        ids = [str(a.get("id", "")) for a in acc_list]
+        self._acc_box.setVisible(bool(acc_list))
+
+        if ids == list(self._acc_widgets.keys()):
+            # Update existing controls in-place without tearing down active slider drags
+            for acc in acc_list:
+                acc_id = str(acc.get("id", ""))
+                w = self._acc_widgets.get(acc_id)
+                if not w:
+                    continue
+                w["pchk"].setChecked(bool(acc.get("power", True)))
+                w["schk"].setChecked(bool(acc.get("sync", True)))
+                bri = int(round(float(acc.get("brightness", 0.8)) * 100))
+                if not w["slider"].isSliderDown():
+                    w["slider"].setValue(bri)
+                    w["vl"].setText(f"{bri}%")
+            return
+
+        self._acc_widgets.clear()
         while self._acc_layout.count():
             item = self._acc_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        self._acc_box.setVisible(bool(acc_list))
+
         for acc in acc_list:
             acc_id = str(acc.get("id", ""))
             name = str(acc.get("name", acc_id))
@@ -519,7 +540,7 @@ class ControlPanelWindow(QWidget):
             nl.setStyleSheet("font-weight: bold;")
             pchk = QCheckBox("On")
             pchk.setChecked(power)
-            pchk.toggled.connect(lambda ch, aid=acc_id: self._iface().SetAccessoryPower(aid, bool(ch)))
+            pchk.toggled.connect(lambda ch, aid=acc_id: (not self._syncing) and self._iface().SetAccessoryPower(aid, bool(ch)))
             hr.addWidget(nl, 1)
             hr.addWidget(pchk)
             cl.addLayout(hr)
@@ -527,18 +548,42 @@ class ControlPanelWindow(QWidget):
             sr = QHBoxLayout()
             schk = QCheckBox("Sync")
             schk.setChecked(sync)
-            schk.toggled.connect(lambda ch, aid=acc_id: self._iface().SetAccessorySync(aid, bool(ch)))
+            schk.toggled.connect(lambda ch, aid=acc_id: (not self._syncing) and self._iface().SetAccessorySync(aid, bool(ch)))
             sl = QSlider(Qt.Orientation.Horizontal)
             sl.setRange(5, 100)
             sl.setValue(bri)
             vl = QLabel(f"{bri}%")
             vl.setProperty("muted", True)
-            sl.valueChanged.connect(lambda v, aid=acc_id, lbl=vl: (lbl.setText(f"{v}%"), self._iface().SetAccessoryBrightness(aid, v / 100.0)))
+
+            deb = QTimer(card)
+            deb.setSingleShot(True)
+            deb.setInterval(70)
+
+            def make_acc_handlers(a_id: str, slider: QSlider, lbl: QLabel, timer: QTimer):
+                def on_val(v: int) -> None:
+                    if self._syncing:
+                        return
+                    lbl.setText(f"{v}%")
+                    timer.start()
+
+                def on_commit() -> None:
+                    try:
+                        self._iface().SetAccessoryBrightness(a_id, slider.value() / 100.0)
+                    except Exception as e:
+                        self._set_error(str(e))
+
+                return on_val, on_commit
+
+            on_val, on_commit = make_acc_handlers(acc_id, sl, vl, deb)
+            sl.valueChanged.connect(on_val)
+            deb.timeout.connect(on_commit)
+
             sr.addWidget(schk)
             sr.addWidget(sl, 1)
             sr.addWidget(vl)
             cl.addLayout(sr)
             self._acc_layout.addWidget(card)
+            self._acc_widgets[acc_id] = {"pchk": pchk, "schk": schk, "slider": sl, "vl": vl}
 
     def _update_dot(self) -> None:
         col = hsv_to_qcolor(self._hue, self._sat, self._bri) if self._power else QColor("#444444")
@@ -595,8 +640,9 @@ class ControlPanelWindow(QWidget):
         self._period_slider.setValue(int(round(self._period)))
         self._period_lbl.setText(f"{int(round(self._period))}s")
 
+        self._ambient = bool(st.get("ambient", False))
         self._ambient_chk.setVisible(bool(st.get("ambient_available", True)))
-        self._ambient_chk.setChecked(bool(st.get("ambient", False)))
+        self._ambient_chk.setChecked(self._ambient)
         self._lock_auto_chk.setChecked(bool(st.get("auto_off_on_lock", True)))
         active_scene = str(st.get("active_scene", ""))
         for sid, btn in self._scene_btns.items():
@@ -713,9 +759,11 @@ class ControlPanelWindow(QWidget):
         self._sat_val_lbl.setText(f"{self._sat_slider.value()}%")
         self._power = True
         self._fading = False
+        self._ambient = False
         self._syncing = True
         self._power_chk.setChecked(True)
         self._fade_chk.setChecked(False)
+        self._ambient_chk.setChecked(False)
         self._period_slider.setVisible(False)
         self._period_lbl.setVisible(False)
         self._syncing = False
@@ -741,8 +789,10 @@ class ControlPanelWindow(QWidget):
         self._sat_val_lbl.setText(f"{int(round(sat_val * 100))}%")
         self._power = True
         self._fading = False
+        self._ambient = False
         self._power_chk.setChecked(True)
         self._fade_chk.setChecked(False)
+        self._ambient_chk.setChecked(False)
         self._period_slider.setVisible(False)
         self._period_lbl.setVisible(False)
         self._syncing = False
@@ -836,7 +886,7 @@ class ControlPanelWindow(QWidget):
             self._set_error(str(e))
 
     def _poll_tick(self) -> None:
-        if self.isVisible() and self._fading and not self._hue_slider.isSliderDown():
+        if self.isVisible() and (self._fading or self._ambient) and not self._hue_slider.isSliderDown():
             self.refresh_rgb_state()
 
     def showEvent(self, event) -> None:
