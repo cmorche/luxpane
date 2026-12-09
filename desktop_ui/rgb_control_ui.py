@@ -148,7 +148,10 @@ class ControlPanelWindow(QWidget):
         self._bri = 1.0
         self._fading = False
         self._period = 15.0
+        self._kbd_power = True
         self._sync_kbd = False
+        self._kbd_hue = 190.0
+        self._kbd_sat = 1.0
         self._kbd_bri = 0.7
         self._hex = "00d9ff"
         self.on_visual_state_changed = None
@@ -157,6 +160,11 @@ class ControlPanelWindow(QWidget):
         self._hsv_timer.setSingleShot(True)
         self._hsv_timer.setInterval(25)
         self._hsv_timer.timeout.connect(self._commit_hsv)
+
+        self._kbd_hsv_timer = QTimer(self)
+        self._kbd_hsv_timer.setSingleShot(True)
+        self._kbd_hsv_timer.setInterval(30)
+        self._kbd_hsv_timer.timeout.connect(self._commit_kbd_hsv)
 
         self._kbd_timer = QTimer(self)
         self._kbd_timer.setSingleShot(True)
@@ -321,16 +329,44 @@ class ControlPanelWindow(QWidget):
         self._period_slider.valueChanged.connect(self._on_period_changed)
         root.addWidget(self._period_slider)
 
-        # QMK Keyboard container
+        # Independent QMK Keyboard container
         self._kbd_box = QWidget()
         kl = QVBoxLayout(self._kbd_box)
         kl.setContentsMargins(0, 0, 0, 0)
         kl.setSpacing(6)
         kl.addWidget(self._sep())
 
-        self._kbd_sync_chk = QCheckBox("Sync QMK Keyboard")
+        khdr = QHBoxLayout()
+        self._kbd_title_lbl = QLabel("QMK Keyboard")
+        self._kbd_title_lbl.setStyleSheet("font-weight: bold;")
+        self._kbd_power_chk = QCheckBox("On")
+        self._kbd_power_chk.toggled.connect(self._on_kbd_power_toggled)
+        khdr.addWidget(self._kbd_title_lbl, 1)
+        khdr.addWidget(self._kbd_power_chk)
+        kl.addLayout(khdr)
+
+        self._kbd_controls = QWidget()
+        kcl = QVBoxLayout(self._kbd_controls)
+        kcl.setContentsMargins(0, 0, 0, 0)
+        kcl.setSpacing(6)
+
+        self._kbd_sync_chk = QCheckBox("Sync Color with Display")
         self._kbd_sync_chk.toggled.connect(self._on_kbd_sync_toggled)
-        kl.addWidget(self._kbd_sync_chk)
+        kcl.addWidget(self._kbd_sync_chk)
+
+        self._kbd_hue_box = QWidget()
+        khl = QVBoxLayout(self._kbd_hue_box)
+        khl.setContentsMargins(0, 0, 0, 0)
+        khl.setSpacing(3)
+        kh_lbl = QLabel("Keyboard Color")
+        kh_lbl.setProperty("muted", True)
+        khl.addWidget(kh_lbl)
+        khl.addWidget(RainbowBar(self._kbd_hue_box))
+        self._kbd_hue_slider = QSlider(Qt.Orientation.Horizontal)
+        self._kbd_hue_slider.setRange(0, 359)
+        self._kbd_hue_slider.valueChanged.connect(self._on_kbd_hue_moved)
+        khl.addWidget(self._kbd_hue_slider)
+        kcl.addWidget(self._kbd_hue_box)
 
         kbh = QHBoxLayout()
         kbl = QLabel("Keyboard Brightness")
@@ -340,12 +376,12 @@ class ControlPanelWindow(QWidget):
         kbh.addWidget(kbl)
         kbh.addStretch(1)
         kbh.addWidget(self._kbd_bri_lbl)
-        kl.addLayout(kbh)
+        kcl.addLayout(kbh)
 
         self._kbd_bri_slider = QSlider(Qt.Orientation.Horizontal)
         self._kbd_bri_slider.setRange(0, 100)
         self._kbd_bri_slider.valueChanged.connect(self._on_kbd_bri_moved)
-        kl.addWidget(self._kbd_bri_slider)
+        kcl.addWidget(self._kbd_bri_slider)
 
         self._kbd_eff_row = QWidget()
         ker = QHBoxLayout(self._kbd_eff_row)
@@ -360,7 +396,8 @@ class ControlPanelWindow(QWidget):
         save_btn.setToolTip("Save current lighting to keyboard EEPROM")
         save_btn.clicked.connect(self._on_kbd_save_eeprom)
         ker.addWidget(save_btn)
-        kl.addWidget(self._kbd_eff_row)
+        kcl.addWidget(self._kbd_eff_row)
+        kl.addWidget(self._kbd_controls)
         root.addWidget(self._kbd_box)
 
         # Active Display Brightness container (populated dynamically)
@@ -415,7 +452,10 @@ class ControlPanelWindow(QWidget):
         self._bri = float(st.get("brightness", 1.0))
         self._fading = bool(st.get("fading", False))
         self._period = float(st.get("period", 15.0))
+        self._kbd_power = bool(st.get("kbd_power", True))
         self._sync_kbd = bool(st.get("sync_keyboard", False))
+        self._kbd_hue = float(st.get("kbd_hue", self._hue))
+        self._kbd_sat = float(st.get("kbd_saturation", self._sat))
         self._kbd_bri = float(st.get("kbd_brightness", 0.7))
 
         self._title_lbl.setText("Hexagon RGB" if has_lg else kbd_name)
@@ -435,11 +475,15 @@ class ControlPanelWindow(QWidget):
         self._period_lbl.setText(f"{int(round(self._period))}s")
 
         self._kbd_box.setVisible(kbd_present)
-        self._kbd_sync_chk.setText(f"Sync {kbd_name}")
+        self._kbd_title_lbl.setText(kbd_name)
+        self._kbd_power_chk.setChecked(self._kbd_power)
+        self._kbd_controls.setVisible(self._kbd_power)
         self._kbd_sync_chk.setChecked(self._sync_kbd)
+        self._kbd_hue_slider.setValue(int(round(self._kbd_hue)) % 360)
+        self._kbd_hue_box.setVisible(self._kbd_power and not self._sync_kbd and int(st.get("kbd_effect", 1)) == 1)
         self._kbd_bri_slider.setValue(int(round(self._kbd_bri * 100)))
         self._kbd_bri_lbl.setText(f"{int(round(self._kbd_bri * 100))}%")
-        self._kbd_eff_row.setVisible(kbd_present and not self._sync_kbd)
+        self._kbd_eff_row.setVisible(kbd_present and self._kbd_power and not self._sync_kbd)
 
         eff_id = int(st.get("kbd_effect", 1))
         for i in range(self._kbd_eff_combo.count()):
@@ -600,14 +644,38 @@ class ControlPanelWindow(QWidget):
         if self._fading:
             self._hsv_timer.start()
 
+    def _on_kbd_power_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        self._kbd_power = checked
+        self._kbd_controls.setVisible(checked)
+        self.adjustSize()
+        try:
+            self._set_error(str(self._iface().SetKeyboardPower(bool(checked))))
+        except Exception as e:
+            self._set_error(str(e))
+
     def _on_kbd_sync_toggled(self, checked: bool) -> None:
         if self._syncing:
             return
         self._sync_kbd = checked
+        self._kbd_hue_box.setVisible(not checked)
         self._kbd_eff_row.setVisible(not checked)
         self.adjustSize()
         try:
             self._set_error(str(self._iface().SetKeyboardSync(bool(checked))))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _on_kbd_hue_moved(self, val: int) -> None:
+        if self._syncing:
+            return
+        self._kbd_hue = float(val)
+        self._kbd_hsv_timer.start()
+
+    def _commit_kbd_hsv(self) -> None:
+        try:
+            self._set_error(str(self._iface().SetKeyboardHSV(float(self._kbd_hue), float(self._kbd_sat), float(self._kbd_bri))))
         except Exception as e:
             self._set_error(str(e))
 

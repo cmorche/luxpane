@@ -76,7 +76,10 @@ class LGRGBIndicator extends PanelMenu.Button {
         this._brightness = 1.0;
         this._fading = false;
         this._period = 15.0;
+        this._kbdPower = true;
         this._syncKbd = false;
+        this._kbdHue = 190.0;
+        this._kbdSat = 1.0;
         this._kbdBrightness = 0.7;
         this._kbdPresent = false;
         this._kbdName = 'QMK Keyboard';
@@ -85,6 +88,8 @@ class LGRGBIndicator extends PanelMenu.Button {
 
         this._hsvInFlight = false;
         this._hsvPending = false;
+        this._kbdHsvInFlight = false;
+        this._kbdHsvPending = false;
         this._kbdBriInFlight = false;
         this._kbdBriPending = false;
         this._timers = new Set();
@@ -247,19 +252,37 @@ class LGRGBIndicator extends PanelMenu.Button {
         this._periodRow.item.visible = false;
         this.menu.addMenuItem(this._periodRow.item);
 
-        // 7. QMK Keyboard section
+        // 7. Independent QMK Keyboard section
         this._kbdSep = new PopupMenu.PopupSeparatorMenuItem();
         this.menu.addMenuItem(this._kbdSep);
 
-        this._kbdSyncSwitch = new PopupMenu.PopupSwitchMenuItem('Sync QMK Keyboard', false);
+        this._kbdPowerSwitch = new PopupMenu.PopupSwitchMenuItem('QMK Keyboard', true);
+        this._kbdPowerSwitch.label.add_style_class_name('lg-rgb-header-label');
+        this._kbdPowerSwitch.connect('toggled', (_item, state) => {
+            if (!this._syncingUi) {
+                this._kbdPower = state;
+                this._syncSlidersLocal();
+                this._dbusCall('SetKeyboardPower', '(b)', [state], err => this._setError(err));
+            }
+        });
+        this.menu.addMenuItem(this._kbdPowerSwitch);
+
+        this._kbdSyncSwitch = new PopupMenu.PopupSwitchMenuItem('Sync Color with Display', false);
         this._kbdSyncSwitch.connect('toggled', (_item, state) => {
             if (!this._syncingUi) {
                 this._syncKbd = state;
-                this._kbdEffectSub.actor.visible = this._kbdPresent && !state;
+                this._syncSlidersLocal();
                 this._dbusCall('SetKeyboardSync', '(b)', [state], err => this._setError(err));
             }
         });
         this.menu.addMenuItem(this._kbdSyncSwitch);
+
+        this._kbdHueRow = this._buildSliderRow('Keyboard Color (Hue)', 190 / 359, val => {
+            this._kbdHue = Math.round(val * 359);
+            this._kbdHueRow.valLabel.text = `${this._kbdHue} deg`;
+            this._flushKbdHSV();
+        });
+        this.menu.addMenuItem(this._kbdHueRow.item);
 
         this._kbdBriRow = this._buildSliderRow('Keyboard Brightness', 0.7, val => {
             this._kbdBrightness = val;
@@ -320,13 +343,18 @@ class LGRGBIndicator extends PanelMenu.Button {
         this._satRow.valLabel.text = `${Math.round(this._saturation * 100)}%`;
 
         this._kbdSep.actor.visible = this._kbdPresent;
-        this._kbdSyncSwitch.actor.visible = this._kbdPresent;
-        this._kbdSyncSwitch.label.text = `Sync ${this._kbdName}`;
+        this._kbdPowerSwitch.actor.visible = this._kbdPresent;
+        this._kbdPowerSwitch.label.text = this._kbdName;
+        this._kbdPowerSwitch.setToggleState(this._kbdPower);
+        this._kbdSyncSwitch.actor.visible = this._kbdPresent && this._kbdPower;
         this._kbdSyncSwitch.setToggleState(this._syncKbd);
-        this._kbdBriRow.item.visible = this._kbdPresent;
+        this._kbdHueRow.item.visible = this._kbdPresent && this._kbdPower && !this._syncKbd;
+        this._kbdHueRow.slider.value = Math.max(0, Math.min(1, this._kbdHue / 359));
+        this._kbdHueRow.valLabel.text = `${Math.round(this._kbdHue)} deg`;
+        this._kbdBriRow.item.visible = this._kbdPresent && this._kbdPower;
         this._kbdBriRow.slider.value = Math.max(0, Math.min(1, this._kbdBrightness));
         this._kbdBriRow.valLabel.text = `${Math.round(this._kbdBrightness * 100)}%`;
-        this._kbdEffectSub.actor.visible = this._kbdPresent && !this._syncKbd;
+        this._kbdEffectSub.actor.visible = this._kbdPresent && this._kbdPower && !this._syncKbd;
 
         this._updateIndicatorDot();
         this._syncingUi = false;
@@ -345,8 +373,13 @@ class LGRGBIndicator extends PanelMenu.Button {
                     this._brightness = Number(st.brightness ?? 1.0);
                     this._fading = Boolean(st.fading);
                     this._period = Number(st.period || 15);
-                    this._syncKbd = Boolean(st.sync_keyboard);
                     this._hexColor = st.hex || hsvToHex(this._hue, this._saturation, this._brightness);
+                }
+                if (!this._kbdHsvInFlight && !this._kbdHsvPending) {
+                    this._kbdPower = st.kbd_power !== undefined ? Boolean(st.kbd_power) : true;
+                    this._syncKbd = Boolean(st.sync_keyboard);
+                    if (st.kbd_hue !== undefined) this._kbdHue = Number(st.kbd_hue);
+                    if (st.kbd_saturation !== undefined) this._kbdSat = Number(st.kbd_saturation);
                 }
                 if (st.kbd_brightness !== undefined && !this._kbdBriInFlight && !this._kbdBriPending) {
                     this._kbdBrightness = Number(st.kbd_brightness);
@@ -434,6 +467,24 @@ class LGRGBIndicator extends PanelMenu.Button {
         this._syncSlidersLocal();
         this._dbusCall('SetFade', '(bdd)', [this._fading, this._period, this._brightness], err => {
             this._setError(err);
+        });
+    }
+
+    _flushKbdHSV() {
+        this._syncKbd = false;
+        this._kbdPower = true;
+        if (this._kbdHsvInFlight) {
+            this._kbdHsvPending = true;
+            return;
+        }
+        this._kbdHsvInFlight = true;
+        this._dbusCall('SetKeyboardHSV', '(ddd)', [this._kbdHue, this._kbdSat, this._kbdBrightness], err => {
+            this._kbdHsvInFlight = false;
+            this._setError(err);
+            if (this._kbdHsvPending) {
+                this._kbdHsvPending = false;
+                this._flushKbdHSV();
+            }
         });
     }
 

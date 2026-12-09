@@ -26,13 +26,16 @@ PlasmoidItem {
     property bool kbdPresent: false
     property string kbdName: "QMK Keyboard"
     property string kbdProtocol: ""
+    property bool kbdPower: true
     property bool syncKeyboard: false
+    property real kbdHue: 190
+    property real kbdSaturation: 1.0
     property real kbdBrightness: 0.7
     property int kbdEffect: 1
     property real kbdSpeed: 0.5
     property string errorMsg: ""
 
-    // Active external displays list (ddcutil / LG USB-DDC / Gigabyte USB / KDE ScreenBrightness)
+    // Active external displays list (brightness only)
     property var monitors: []
     property bool monDragActive: false
     property string monError: ""
@@ -40,6 +43,8 @@ PlasmoidItem {
     // Single-in-flight guards to prevent command pile-up during continuous slider drags
     property bool hsvInFlight: false
     property bool hsvPending: false
+    property bool kbdHsvInFlight: false
+    property bool kbdHsvPending: false
     property bool kbdBriInFlight: false
     property bool kbdBriPending: false
     property int cmdSeq: 0
@@ -107,10 +112,15 @@ PlasmoidItem {
                         root.brightness = st.brightness
                         root.fading = st.fading
                         root.period = st.period
+                        root.hexColor = st.hex || root.colorHex(st.hue, st.saturation, st.brightness)
+                    }
+                    if (!root.kbdHsvInFlight && !root.kbdHsvPending) {
+                        root.kbdPower = st.kbd_power !== undefined ? !!st.kbd_power : true
                         root.syncKeyboard = !!st.sync_keyboard
+                        if (st.kbd_hue !== undefined) root.kbdHue = st.kbd_hue
+                        if (st.kbd_saturation !== undefined) root.kbdSaturation = st.kbd_saturation
                         root.kbdEffect = st.kbd_effect !== undefined ? st.kbd_effect : 1
                         root.kbdSpeed = st.kbd_speed !== undefined ? st.kbd_speed : 0.5
-                        root.hexColor = st.hex || root.colorHex(st.hue, st.saturation, st.brightness)
                     }
                     if (st.kbd_brightness !== undefined && !root.kbdBriInFlight && !root.kbdBriPending) {
                         root.kbdBrightness = st.kbd_brightness
@@ -152,11 +162,19 @@ PlasmoidItem {
                 } catch (e) {}
             }
 
-            if (sourceName.indexOf("SetHSV") !== -1) {
+            if (sourceName.indexOf("SetHSV ") !== -1) {
                 root.hsvInFlight = false
                 if (root.hsvPending) {
                     root.hsvPending = false
                     root.flushHSV()
+                }
+            }
+
+            if (sourceName.indexOf("SetKeyboardHSV") !== -1) {
+                root.kbdHsvInFlight = false
+                if (root.kbdHsvPending) {
+                    root.kbdHsvPending = false
+                    root.flushKeyboardHSV()
                 }
             }
 
@@ -212,9 +230,25 @@ PlasmoidItem {
         dbusCall("SetFade bdd " + (enabled ? "true" : "false") + " " + root.period.toFixed(1) + " " + root.brightness.toFixed(3))
     }
 
+    function sendKeyboardPower(enabled) {
+        root.kbdPower = enabled
+        dbusCall("SetKeyboardPower b " + (enabled ? "true" : "false"))
+    }
+
     function sendKeyboardSync(enabled) {
         root.syncKeyboard = enabled
         dbusCall("SetKeyboardSync b " + (enabled ? "true" : "false"))
+    }
+
+    function flushKeyboardHSV() {
+        root.syncKeyboard = false
+        root.kbdPower = true
+        if (root.kbdHsvInFlight) {
+            root.kbdHsvPending = true
+            return
+        }
+        root.kbdHsvInFlight = true
+        dbusCall("SetKeyboardHSV ddd " + root.kbdHue.toFixed(1) + " " + root.kbdSaturation.toFixed(3) + " " + root.kbdBrightness.toFixed(3))
     }
 
     function flushKeyboardBrightness() {
@@ -245,13 +279,20 @@ PlasmoidItem {
     Timer {
         interval: 1000
         repeat: false
-        running: root.hsvInFlight || root.kbdBriInFlight
+        running: root.hsvInFlight || root.kbdHsvInFlight || root.kbdBriInFlight
         onTriggered: {
             if (root.hsvInFlight) {
                 root.hsvInFlight = false
                 if (root.hsvPending) {
                     root.hsvPending = false
                     root.flushHSV()
+                }
+            }
+            if (root.kbdHsvInFlight) {
+                root.kbdHsvInFlight = false
+                if (root.kbdHsvPending) {
+                    root.kbdHsvPending = false
+                    root.flushKeyboardHSV()
                 }
             }
             if (root.kbdBriInFlight) {
@@ -578,7 +619,7 @@ PlasmoidItem {
                 }
             }
 
-            // ===================== SECTION 2: QMK KEYBOARD =====================
+            // ===================== SECTION 2: INDEPENDENT QMK KEYBOARD =====================
             Kirigami.Separator {
                 Layout.fillWidth: true
                 visible: root.kbdPresent
@@ -587,9 +628,34 @@ PlasmoidItem {
             RowLayout {
                 Layout.fillWidth: true
                 visible: root.kbdPresent
+                Rectangle {
+                    width: 14
+                    height: 14
+                    radius: 7
+                    color: root.kbdPower
+                        ? root.hsvColor(root.syncKeyboard ? root.hue : root.kbdHue, root.syncKeyboard ? root.saturation : root.kbdSaturation, Math.max(0.2, root.kbdBrightness))
+                        : "#444444"
+                    border.color: Kirigami.Theme.disabledTextColor
+                    border.width: 1
+                }
                 PlasmaComponents.Label {
-                    text: "Sync " + root.kbdName
+                    text: root.kbdName
+                    font.bold: true
                     elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+                PlasmaComponents.Switch {
+                    checked: root.kbdPower
+                    onToggled: root.sendKeyboardPower(checked)
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.kbdPresent && root.kbdPower
+                PlasmaComponents.Label {
+                    text: "Sync Color with Display"
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
                     Layout.fillWidth: true
                 }
                 PlasmaComponents.Switch {
@@ -598,9 +664,51 @@ PlasmoidItem {
                 }
             }
 
+            // Independent Keyboard Color (Hue) slider when not synced
+            Item {
+                Layout.fillWidth: true
+                height: 24
+                visible: root.kbdPresent && root.kbdPower && !root.syncKeyboard && root.kbdEffect === 1
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 8
+                    radius: 4
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.00; color: "#ff0000" }
+                        GradientStop { position: 0.17; color: "#ffff00" }
+                        GradientStop { position: 0.33; color: "#00ff00" }
+                        GradientStop { position: 0.50; color: "#00ffff" }
+                        GradientStop { position: 0.67; color: "#0000ff" }
+                        GradientStop { position: 0.83; color: "#ff00ff" }
+                        GradientStop { position: 1.00; color: "#ff0000" }
+                    }
+                }
+
+                PlasmaComponents.Slider {
+                    id: kbdHueSlider
+                    anchors.fill: parent
+                    from: 0
+                    to: 359
+                    Binding {
+                        target: kbdHueSlider
+                        property: "value"
+                        value: root.kbdHue
+                        when: !kbdHueSlider.pressed
+                    }
+                    onMoved: {
+                        root.kbdHue = value
+                        root.flushKeyboardHSV()
+                    }
+                }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
-                visible: root.kbdPresent
+                visible: root.kbdPresent && root.kbdPower
                 PlasmaComponents.Label {
                     text: "Keyboard Brightness"
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -617,7 +725,7 @@ PlasmoidItem {
             PlasmaComponents.Slider {
                 id: kbdBriSlider
                 Layout.fillWidth: true
-                visible: root.kbdPresent
+                visible: root.kbdPresent && root.kbdPower
                 from: 0.0
                 to: 1.0
                 stepSize: 0.01
@@ -635,7 +743,7 @@ PlasmoidItem {
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: root.kbdPresent && !root.syncKeyboard
+                visible: root.kbdPresent && root.kbdPower && !root.syncKeyboard
                 PlasmaComponents.Label {
                     text: "QMK Effect"
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -666,7 +774,7 @@ PlasmoidItem {
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: root.kbdPresent && !root.syncKeyboard && root.kbdEffect > 1
+                visible: root.kbdPresent && root.kbdPower && !root.syncKeyboard && root.kbdEffect > 1
                 PlasmaComponents.Label {
                     text: "Speed (" + Math.round(root.kbdSpeed * 100) + "%)"
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
