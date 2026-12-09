@@ -196,6 +196,18 @@ class ControlPanelWindow(QWidget):
             QLabel { color: #e5e9f0; }
             QLabel[muted="true"] { color: #9aa3b2; font-size: 12px; }
             QLabel[error="true"] { color: #ff6b6b; font-size: 12px; }
+            QCheckBox { color: #e5e9f0; spacing: 6px; }
+            QCheckBox::indicator {
+                width: 15px;
+                height: 15px;
+                border-radius: 3px;
+                border: 1px solid #4c566a;
+                background-color: #262b36;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #3b82f6;
+                border-color: #60a5fa;
+            }
             QPushButton {
                 background-color: #262b36;
                 color: #e5e9f0;

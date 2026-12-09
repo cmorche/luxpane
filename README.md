@@ -2,6 +2,12 @@
 
 A cross-desktop Linux lighting and display brightness suite featuring zero-dependency hardware drivers, a session D-Bus daemon, native panel widgets for **KDE Plasma 6**, **GNOME Shell**, **Hyprland / Sway / Niri (Waybar)**, and **XFCE / Cinnamon / COSMIC / i3 (System Tray)**, plus **OpenRGB** and **SignalRGB** implementations.
 
+## Screenshots
+
+| Synced Display & Keyboard RGB | Independent Keyboard Color & Spectrum Fade |
+|---|---|
+| ![Synced RGB and Display Brightness](screenshots/widget-synced.png) | ![Independent Keyboard and Fade](screenshots/widget-independent.png) |
+
 ## Supported Hardware & Protocols
 
 1. **LG UltraGear Rear Hexagon / Sphere RGB Lighting**
