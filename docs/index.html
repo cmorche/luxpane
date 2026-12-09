@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#090e14">
+    <meta name="description" content="LuxPane interactive browser emulation — unified Linux display brightness, ambient RGB, QMK keyboard, and WLED / Home Assistant lighting control.">
+    <title>LuxPane &mdash; Interactive Demo</title>
+    <link rel="stylesheet" href="luxpane-demo.css">
+    <style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: #090e14;
+        color: #eef4f8;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+        font-size: 15px;
+        line-height: 1.55;
+        overflow-x: clip;
+      }
+      .page-wrap {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 24px 16px 48px;
+      }
+      .hero {
+        margin-bottom: 18px;
+      }
+      .hero h1 {
+        margin: 0 0 8px;
+        font-size: 1.75rem;
+        color: #eef4f8;
+      }
+      .hero p {
+        margin: 0 0 12px;
+        color: #94a3b8;
+      }
+      .hero-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .hero-links a {
+        display: inline-block;
+        padding: 6px 12px;
+        border-radius: 8px;
+        background: #172233;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        color: #38bdf8;
+        text-decoration: none;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .hero-links a:hover {
+        border-color: #3ef3c2;
+        color: #3ef3c2;
+      }
+      .page-footer {
+        margin-top: 28px;
+        padding-top: 16px;
+        border-top: 1px solid rgba(148, 163, 184, 0.16);
+        color: #64748b;
+        font-size: 13px;
+      }
+      .page-footer a {
+        color: #38bdf8;
+        text-decoration: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page-wrap">
+      <header class="hero">
+        <h1>LuxPane &mdash; Interactive Widget Demo</h1>
+        <p>Browser-only visual simulation of the single-pane Linux lighting and display brightness control widget (supports KDE Plasma 6, GNOME Shell 45&ndash;48+, Arch / Waybar, XFCE / Cinnamon / COSMIC, QMK / VIA / Vial keyboards, WLED, and Home Assistant).</p>
+        <nav class="hero-links">
+          <a href="https://github.com/cmorche/luxpane">GitHub Repository</a>
+          <a href="https://16bit.io/luxpane">Full Write-Up on 16bit.io</a>
+          <a href="https://16bit.io/downloads/luxpane.zip">Download Bundle (.zip)</a>
+        </nav>
+      </header>
+
+      <div id="lg-rgb-demo" class="rgb-demo-wrap">
+        <div class="rgb-widget-card">
+          <div class="rgb-scenes">
+            <button type="button" class="rgb-scene-btn" data-scene="day">Day</button>
+            <button type="button" class="rgb-scene-btn" data-scene="night">Night</button>
+            <button type="button" class="rgb-scene-btn" data-scene="dark">Dark</button>
+            <button type="button" class="rgb-scene-btn" data-scene="focus">Focus</button>
+          </div>
+          <div class="rgb-row">
+            <div class="rgb-title-group"><span class="rgb-dot"></span><span>Hexagon RGB</span></div>
+            <label class="rgb-switch"><input id="demo-power" type="checkbox" checked> On</label>
+          </div>
+          <div class="rgb-row">
+            <span id="demo-hex" class="rgb-mono">#00A5C7</span>
+            <span id="demo-meta" class="rgb-muted">Hue 190 deg | 78%</span>
+          </div>
+
+          <div class="rgb-muted">Color</div>
+          <div class="rgb-rainbow-bar"></div>
+          <input id="demo-hue" type="range" min="0" max="359" value="190" aria-label="Hexagon RGB Hue">
+
+          <div class="rgb-row">
+            <span class="rgb-muted">Monitor RGB Brightness</span>
+            <span id="demo-bri-val" class="rgb-muted">78%</span>
+          </div>
+          <input id="demo-bri" type="range" min="2" max="100" value="78" aria-label="Monitor RGB Brightness">
+
+          <div class="rgb-row">
+            <span class="rgb-muted">Saturation (Logarithmic)</span>
+            <span id="demo-sat-val" class="rgb-muted">85%</span>
+          </div>
+          <input id="demo-sat" type="range" min="0" max="100" value="85" aria-label="Saturation">
+
+          <div class="rgb-swatches">
+            <button type="button" class="rgb-swatch rgb-sw-0" data-h="0" data-s="0" aria-label="White"></button>
+            <button type="button" class="rgb-swatch rgb-sw-1" data-h="0" data-s="1" aria-label="Red"></button>
+            <button type="button" class="rgb-swatch rgb-sw-2" data-h="30" data-s="1" aria-label="Orange"></button>
+            <button type="button" class="rgb-swatch rgb-sw-3" data-h="120" data-s="1" aria-label="Green"></button>
+            <button type="button" class="rgb-swatch rgb-sw-4" data-h="190" data-s="1" aria-label="Cyan"></button>
+            <button type="button" class="rgb-swatch rgb-sw-5" data-h="230" data-s="1" aria-label="Blue"></button>
+            <button type="button" class="rgb-swatch rgb-sw-6" data-h="280" data-s="1" aria-label="Purple"></button>
+            <button type="button" class="rgb-swatch rgb-sw-7" data-h="330" data-s="1" aria-label="Magenta"></button>
+          </div>
+
+          <div class="rgb-row">
+            <label class="rgb-switch"><input id="demo-fade" type="checkbox"> Spectrum Fade</label>
+            <span id="demo-period-val" class="rgb-muted">20s</span>
+          </div>
+          <div id="demo-period-row" class="rgb-hidden">
+            <input id="demo-period" type="range" min="5" max="60" value="20" aria-label="Cycle Period">
+          </div>
+          <div class="rgb-row">
+            <label class="rgb-switch"><input id="demo-ambient" type="checkbox"> Ambient Mode (Screen)</label>
+          </div>
+
+          <div class="rgb-sep"></div>
+
+          <div class="rgb-row">
+            <div class="rgb-title-group"><span class="rgb-dot rgb-dot-kbd"></span><span>Keychron K3 Pro</span></div>
+            <label class="rgb-switch"><input id="demo-kbd-power" type="checkbox" checked> On</label>
+          </div>
+
+          <div id="demo-kbd-controls">
+            <div class="rgb-row">
+              <label class="rgb-switch"><input id="demo-kbd-sync" type="checkbox" checked> Sync Color with Display</label>
+            </div>
+            <div id="demo-kbd-hue-box" class="rgb-hidden">
+              <div class="rgb-muted">Keyboard Color</div>
+              <div class="rgb-rainbow-bar"></div>
+              <input id="demo-kbd-hue" type="range" min="0" max="359" value="25" aria-label="Keyboard Color">
+            </div>
+            <div class="rgb-row">
+              <span class="rgb-muted">Keyboard Brightness</span>
+              <span id="demo-kbd-bri-val" class="rgb-muted">65%</span>
+            </div>
+            <input id="demo-kbd-bri" type="range" min="0" max="100" value="65" aria-label="Keyboard Brightness">
+            <div id="demo-kbd-eff-row" class="rgb-row rgb-hidden">
+              <span class="rgb-muted">QMK Effect</span>
+              <select id="demo-kbd-eff" class="rgb-select" aria-label="QMK Effect">
+                <option value="solid">Solid Color</option>
+                <option value="breathing">Breathing</option>
+                <option value="cycle">Cycle All</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="rgb-sep"></div>
+
+          <div class="rgb-row">
+            <div class="rgb-title-group"><span>Desk WLED / Home Assistant</span></div>
+            <label class="rgb-switch"><input id="demo-wled-power" type="checkbox" checked> On</label>
+          </div>
+          <div class="rgb-row">
+            <label class="rgb-switch"><input id="demo-wled-sync" type="checkbox" checked> Sync</label>
+            <input id="demo-wled-bri" type="range" min="5" max="100" value="80" aria-label="WLED Strip Brightness">
+            <span id="demo-wled-bri-val" class="rgb-muted">80%</span>
+          </div>
+
+          <div class="rgb-sep"></div>
+
+          <div class="rgb-row">
+            <span class="rgb-title-group">LG Electronics LG ULTRAGEAR+</span>
+            <span id="demo-scr-lg-val" class="rgb-muted">52%</span>
+          </div>
+          <input id="demo-scr-lg" type="range" min="0" max="100" value="52" aria-label="LG Screen Brightness">
+
+          <div class="rgb-sep"></div>
+
+          <div class="rgb-row">
+            <span class="rgb-title-group">GIGA-BYTE TECHNOLOGY CO., LTD. M27QA</span>
+            <span id="demo-scr-gb-val" class="rgb-muted">34%</span>
+          </div>
+          <input id="demo-scr-gb" type="range" min="0" max="100" value="34" aria-label="Gigabyte Screen Brightness">
+
+          <div class="rgb-sep"></div>
+          <div class="rgb-row">
+            <label class="rgb-switch"><input id="demo-lock-auto" type="checkbox" checked> Auto-Off LEDs on Screen Lock</label>
+          </div>
+        </div>
+
+        <div class="rgb-stage">
+          <div class="rgb-stage-bar">
+            <div class="rgb-stage-caption">Simulated Desk Hardware Output</div>
+            <button id="demo-lock-btn" type="button" class="rgb-lock-btn">Simulate Lock</button>
+          </div>
+          <div class="rgb-monitor-rear" title="LG 27GS95QE-B Rear Hexagon LED Preview">
+            <svg class="rgb-hex-svg" viewBox="0 0 120 120" aria-hidden="true">
+              <polygon class="rgb-hex-ring" points="60,12 104,36 104,84 60,108 16,84 16,36"></polygon>
+            </svg>
+          </div>
+          <div class="rgb-kbd-preview" title="Keychron K3 Pro QMK RGB Preview">
+            <div id="demo-key-grid" class="rgb-key-grid"></div>
+          </div>
+          <div class="rgb-wled-strip" title="WLED / Home Assistant Desk LED Strip Preview"></div>
+          <div class="rgb-displays-preview">
+            <div id="demo-tile-lg" class="rgb-screen-tile rgb-screen-lg">LG 27GS95QE-B (52%)</div>
+            <div id="demo-tile-gb" class="rgb-screen-tile rgb-screen-gb">Gigabyte M27QA (34%)</div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="page-footer">
+        LuxPane &middot; MIT License &middot; <a href="https://github.com/cmorche/luxpane">github.com/cmorche/luxpane</a> &middot; <a href="https://16bit.io/luxpane">16bit.io/luxpane</a>
+      </footer>
+    </main>
+    <script src="luxpane-demo.js" defer></script>
+  </body>
+</html>
