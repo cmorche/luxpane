@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""
+Network lighting accessory backends for LuxPane (zero external dependencies).
+
+Supports:
+1. WLED (ESP8266 / ESP32) via HTTP JSON API (`POST http://<host>/json/state`).
+2. Home Assistant Light Entities via REST API (`/api/services/light/turn_on|turn_off`).
+3. Home Assistant / ESPHome MQTT JSON Lights via a lightweight stdlib MQTT 3.1.1 client.
+
+All network I/O is dispatched asynchronously on a background worker thread with
+latest-value coalescing and rate limiting so slow or unreachable Wi-Fi devices
+never stall desktop UI sliders or local USB HID updates.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import struct
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+CONFIG_FILE = Path.home() / ".config" / "luxpane" / "accessories.json"
+
+EXAMPLE_CONFIG = {
+    "accessories": [
+        {
+            "id": "wled_desk",
+            "name": "Desk WLED Strip",
+            "type": "wled",
+            "enabled": False,
+            "host": "192.168.1.50",
+            "segment": 0,
+            "sync": True,
+            "power": True,
+            "brightness": 0.8,
+            "min_interval_ms": 90,
+        },
+        {
+            "id": "ha_desk_lamp",
+            "name": "Home Assistant Desk Lamp",
+            "type": "homeassistant_rest",
+            "enabled": False,
+            "url": "http://homeassistant.local:8123",
+            "token": "PASTE_LONG_LIVED_ACCESS_TOKEN",
+            "entity_id": "light.desk_lamp",
+            "sync": True,
+            "power": True,
+            "brightness": 0.8,
+            "transition": 0.2,
+            "min_interval_ms": 150,
+        },
+        {
+            "id": "ha_mqtt_strip",
+            "name": "HA MQTT Bias Light",
+            "type": "homeassistant_mqtt",
+            "enabled": False,
+            "host": "192.168.1.10",
+            "port": 1883,
+            "username": "",
+            "password": "",
+            "topic": "homeassistant/light/desk_bias/set",
+            "sync": True,
+            "power": True,
+            "brightness": 0.8,
+            "min_interval_ms": 100,
+        },
+    ]
+}
+
+
+def _mqtt_encode_remaining_length(length: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = length % 128
+        length //= 128
+        if length > 0:
+            byte |= 0x80
+        out.append(byte)
+        if length == 0:
+            break
+    return bytes(out)
+
+
+def _mqtt_encode_str(s: str) -> bytes:
+    raw = s.encode("utf-8")
+    return struct.pack("!H", len(raw)) + raw
+
+
+def mqtt_publish_once(
+    host: str,
+    port: int,
+    topic: str,
+    payload: bytes,
+    username: str = "",
+    password: str = "",
+    timeout: float = 2.0,
+) -> None:
+    """Publish a single QoS 0 MQTT 3.1.1 message using only Python stdlib sockets."""
+    client_id = f"luxpane-{int(time.time() * 1000) % 100000}"
+    flags = 0x02  # Clean session
+    payload_parts = [_mqtt_encode_str(client_id)]
+    if username:
+        flags |= 0x80
+        payload_parts.append(_mqtt_encode_str(username))
+        if password:
+            flags |= 0x40
+            payload_parts.append(_mqtt_encode_str(password))
+
+    var_header = _mqtt_encode_str("MQTT") + bytes([0x04, flags]) + struct.pack("!H", 15)
+    connect_body = var_header + b"".join(payload_parts)
+    connect_pkt = bytes([0x10]) + _mqtt_encode_remaining_length(len(connect_body)) + connect_body
+
+    pub_body = _mqtt_encode_str(topic) + payload
+    pub_pkt = bytes([0x30]) + _mqtt_encode_remaining_length(len(pub_body)) + pub_body
+    disconnect_pkt = bytes([0xE0, 0x00])
+
+    with socket.create_connection((host, int(port)), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(connect_pkt)
+        connack = sock.recv(4)
+        if len(connack) < 4 or connack[0] != 0x20 or connack[3] != 0x00:
+            code = connack[3] if len(connack) >= 4 else -1
+            raise RuntimeError(f"MQTT CONNACK rejected (code {code})")
+        sock.sendall(pub_pkt)
+        sock.sendall(disconnect_pkt)
+
+
+class AccessoryTarget:
+    """Base class for a network-connected RGB light accessory."""
+
+    def __init__(self, cfg: dict[str, Any]):
+        self.id = str(cfg.get("id") or "accessory")
+        self.name = str(cfg.get("name") or self.id)
+        self.type = str(cfg.get("type") or "unknown")
+        self.enabled = bool(cfg.get("enabled", True))
+        self.sync = bool(cfg.get("sync", True))
+        self.power = bool(cfg.get("power", True))
+        self.brightness = max(0.0, min(1.0, float(cfg.get("brightness", 0.8))))
+        self.min_interval = max(0.04, float(cfg.get("min_interval_ms", 100)) / 1000.0)
+        self.last_error = ""
+        self.last_sent_ts = 0.0
+        self.last_rgb = (0, 217, 255)
+        self.cfg = dict(cfg)
+
+    def send_state(self, power: bool, r: int, g: int, b: int, brightness: float) -> None:
+        raise NotImplementedError
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "type": self.type,
+            "enabled": self.enabled,
+            "sync": self.sync,
+            "power": self.power,
+            "brightness": round(self.brightness, 3),
+            "last_error": self.last_error,
+        }
+
+
+class WLEDTarget(AccessoryTarget):
+    """WLED JSON API target (`POST http://<host>/json/state`)."""
+
+    def send_state(self, power: bool, r: int, g: int, b: int, brightness: float) -> None:
+        host = str(self.cfg.get("host", "")).strip()
+        if not host:
+            raise ValueError("WLED host is not configured")
+        url = host if host.startswith("http://") or host.startswith("https://") else f"http://{host}"
+        endpoint = f"{url.rstrip('/')}/json/state"
+        seg_id = int(self.cfg.get("segment", 0))
+        bri_255 = max(1, min(255, int(round(brightness * 255))))
+        body: dict[str, Any] = {"on": bool(power), "transition": 2}
+        if power:
+            body["bri"] = bri_255
+            body["seg"] = [{"id": seg_id, "on": True, "fx": 0, "col": [[int(r), int(g), int(b)]]}]
+
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            resp.read()
+
+
+class HomeAssistantRestTarget(AccessoryTarget):
+    """Home Assistant REST API light target."""
+
+    def send_state(self, power: bool, r: int, g: int, b: int, brightness: float) -> None:
+        base_url = str(self.cfg.get("url", "")).strip().rstrip("/")
+        token = str(self.cfg.get("token", "")).strip()
+        entity_id = str(self.cfg.get("entity_id", "")).strip()
+        if not base_url or not token or not entity_id:
+            raise ValueError("Home Assistant url, token, and entity_id are required")
+
+        service = "turn_on" if power else "turn_off"
+        endpoint = f"{base_url}/api/services/light/{service}"
+        body: dict[str, Any] = {"entity_id": entity_id}
+        transition = self.cfg.get("transition")
+        if transition is not None:
+            body["transition"] = float(transition)
+        if power:
+            body["rgb_color"] = [int(r), int(g), int(b)]
+            body["brightness"] = max(1, min(255, int(round(brightness * 255))))
+
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            resp.read()
+
+
+class HomeAssistantMqttTarget(AccessoryTarget):
+    """Home Assistant / ESPHome MQTT JSON light schema target."""
+
+    def send_state(self, power: bool, r: int, g: int, b: int, brightness: float) -> None:
+        host = str(self.cfg.get("host", "")).strip()
+        port = int(self.cfg.get("port", 1883))
+        topic = str(self.cfg.get("topic", "")).strip()
+        if not host or not topic:
+            raise ValueError("MQTT host and topic are required")
+
+        payload: dict[str, Any] = {"state": "ON" if power else "OFF"}
+        if power:
+            payload["brightness"] = max(1, min(255, int(round(brightness * 255))))
+            payload["color"] = {"r": int(r), "g": int(g), "b": int(b)}
+        mqtt_publish_once(
+            host=host,
+            port=port,
+            topic=topic,
+            payload=json.dumps(payload).encode("utf-8"),
+            username=str(self.cfg.get("username", "")),
+            password=str(self.cfg.get("password", "")),
+        )
+
+
+def _build_target(cfg: dict[str, Any]) -> AccessoryTarget | None:
+    kind = str(cfg.get("type", "")).lower().strip()
+    if kind == "wled":
+        return WLEDTarget(cfg)
+    if kind in ("homeassistant_rest", "homeassistant", "ha_rest"):
+        return HomeAssistantRestTarget(cfg)
+    if kind in ("homeassistant_mqtt", "mqtt", "ha_mqtt"):
+        return HomeAssistantMqttTarget(cfg)
+    return None
+
+
+class AccessoryManager:
+    """Manages enabled WLED / Home Assistant targets with non-blocking coalesced dispatch."""
+
+    def __init__(self, config_path: Path = CONFIG_FILE):
+        self.config_path = config_path
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._stop = False
+        self._targets: dict[str, AccessoryTarget] = {}
+        self._pending: dict[str, tuple[bool, int, int, int, float]] = {}
+        self.reload()
+        self._worker = threading.Thread(target=self._worker_loop, name="luxpane-accessories", daemon=True)
+        self._worker.start()
+
+    def reload(self) -> list[dict[str, Any]]:
+        targets: dict[str, AccessoryTarget] = {}
+        if self.config_path.exists():
+            try:
+                raw = json.loads(self.config_path.read_text(encoding="utf-8"))
+                for item in raw.get("accessories", []):
+                    if not isinstance(item, dict) or not item.get("enabled", True):
+                        continue
+                    target = _build_target(item)
+                    if target is not None:
+                        targets[target.id] = target
+            except Exception:
+                pass
+        with self._lock:
+            self._targets = targets
+        return self.list_accessories()
+
+    def list_accessories(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [t.to_dict() for t in self._targets.values()]
+
+    def has_accessories(self) -> bool:
+        with self._lock:
+            return bool(self._targets)
+
+    def sync_all_rgb(self, display_power: bool, r: int, g: int, b: int) -> None:
+        """Queue synced RGB color for every enabled accessory whose sync flag is True."""
+        with self._lock:
+            changed = False
+            for acc_id, t in self._targets.items():
+                if not t.sync:
+                    continue
+                t.last_rgb = (r, g, b)
+                eff_power = bool(t.power and display_power)
+                self._pending[acc_id] = (eff_power, r, g, b, t.brightness)
+                changed = True
+            if changed:
+                self._event.set()
+
+    def set_accessory_power(self, acc_id: str, power: bool) -> bool:
+        with self._lock:
+            t = self._targets.get(acc_id)
+            if t is None:
+                return False
+            t.power = bool(power)
+            r, g, b = t.last_rgb
+            self._pending[acc_id] = (t.power, r, g, b, t.brightness)
+            self._event.set()
+            return True
+
+    def set_accessory_sync(self, acc_id: str, sync: bool, current_rgb: tuple[int, int, int], display_power: bool) -> bool:
+        with self._lock:
+            t = self._targets.get(acc_id)
+            if t is None:
+                return False
+            t.sync = bool(sync)
+            if t.sync:
+                t.last_rgb = current_rgb
+                self._pending[acc_id] = (bool(t.power and display_power), *current_rgb, t.brightness)
+                self._event.set()
+            return True
+
+    def set_accessory_brightness(self, acc_id: str, brightness: float, display_power: bool) -> bool:
+        with self._lock:
+            t = self._targets.get(acc_id)
+            if t is None:
+                return False
+            t.brightness = max(0.0, min(1.0, float(brightness)))
+            r, g, b = t.last_rgb
+            eff_power = bool(t.power and (display_power if t.sync else True))
+            self._pending[acc_id] = (eff_power, r, g, b, t.brightness)
+            self._event.set()
+            return True
+
+    def suspend_all(self) -> None:
+        """Temporarily turn off all managed accessories (e.g., on screen lock)."""
+        with self._lock:
+            changed = False
+            for acc_id, t in self._targets.items():
+                if t.power:
+                    r, g, b = t.last_rgb
+                    self._pending[acc_id] = (False, r, g, b, t.brightness)
+                    changed = True
+            if changed:
+                self._event.set()
+
+    def restore_all(self, display_power: bool, current_rgb: tuple[int, int, int]) -> None:
+        """Restore managed accessories after screen unlock."""
+        with self._lock:
+            changed = False
+            for acc_id, t in self._targets.items():
+                if not t.power:
+                    continue
+                rgb = current_rgb if t.sync else t.last_rgb
+                eff_power = bool(t.power and (display_power if t.sync else True))
+                self._pending[acc_id] = (eff_power, *rgb, t.brightness)
+                changed = True
+            if changed:
+                self._event.set()
+
+    def _worker_loop(self) -> None:
+        while not self._stop:
+            self._event.wait(timeout=0.5)
+            self._event.clear()
+            while not self._stop:
+                now = time.monotonic()
+                ready: list[tuple[AccessoryTarget, tuple[bool, int, int, int, float]]] = []
+                next_wait: float | None = None
+                with self._lock:
+                    for acc_id in list(self._pending.keys()):
+                        t = self._targets.get(acc_id)
+                        if t is None:
+                            self._pending.pop(acc_id, None)
+                            continue
+                        elapsed = now - t.last_sent_ts
+                        if elapsed >= t.min_interval:
+                            ready.append((t, self._pending.pop(acc_id)))
+                        else:
+                            rem = t.min_interval - elapsed
+                            next_wait = rem if next_wait is None else min(next_wait, rem)
+                for t, (power, r, g, b, bri) in ready:
+                    try:
+                        t.send_state(power, r, g, b, bri)
+                        t.last_error = ""
+                    except Exception as exc:
+                        t.last_error = str(exc)
+                    t.last_sent_ts = time.monotonic()
+                if next_wait is not None:
+                    time.sleep(min(next_wait, 0.1))
+                else:
+                    break
+
+    def close(self) -> None:
+        self._stop = True
+        self._event.set()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="LuxPane WLED & Home Assistant accessory CLI.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init-config", help="Write example ~/.config/luxpane/accessories.json if missing")
+    sub.add_parser("list", help="List enabled accessories from ~/.config/luxpane/accessories.json")
+    p_test = sub.add_parser("test", help="Send a test color to all enabled accessories")
+    p_test.add_argument("hex_color", nargs="?", default="00d9ff", help="RRGGBB hex color")
+    p_test.add_argument("--brightness", type=float, default=0.8)
+    args = parser.parse_args()
+
+    if args.cmd == "init-config":
+        if CONFIG_FILE.exists():
+            print(f"Config already exists: {CONFIG_FILE}")
+            return 0
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_FILE.write_text(json.dumps(EXAMPLE_CONFIG, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote example config to {CONFIG_FILE}")
+        return 0
+
+    mgr = AccessoryManager()
+    if args.cmd == "list":
+        print(json.dumps(mgr.list_accessories(), indent=2))
+        mgr.close()
+        return 0
+
+    if args.cmd == "test":
+        hx = args.hex_color.lstrip("#")
+        r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+        with mgr._lock:
+            targets = list(mgr._targets.values())
+        if not targets:
+            print(f"No enabled accessories found in {CONFIG_FILE}")
+            mgr.close()
+            return 1
+        for t in targets:
+            try:
+                t.send_state(True, r, g, b, args.brightness)
+                print(f"OK: {t.name} ({t.type}) -> #{hx.upper()}")
+            except Exception as exc:
+                print(f"ERROR: {t.name} ({t.type}) -> {exc}")
+        mgr.close()
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

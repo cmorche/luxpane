@@ -1,0 +1,45 @@
+{
+  "accessories": [
+    {
+      "id": "wled_desk",
+      "name": "Desk WLED Strip",
+      "type": "wled",
+      "enabled": false,
+      "host": "192.168.1.50",
+      "segment": 0,
+      "sync": true,
+      "power": true,
+      "brightness": 0.8,
+      "min_interval_ms": 90
+    },
+    {
+      "id": "ha_desk_lamp",
+      "name": "Home Assistant Desk Lamp",
+      "type": "homeassistant_rest",
+      "enabled": false,
+      "url": "http://homeassistant.local:8123",
+      "token": "PASTE_LONG_LIVED_ACCESS_TOKEN",
+      "entity_id": "light.desk_lamp",
+      "sync": true,
+      "power": true,
+      "brightness": 0.8,
+      "transition": 0.2,
+      "min_interval_ms": 150
+    },
+    {
+      "id": "ha_mqtt_strip",
+      "name": "HA MQTT Bias Light",
+      "type": "homeassistant_mqtt",
+      "enabled": false,
+      "host": "192.168.1.10",
+      "port": 1883,
+      "username": "",
+      "password": "",
+      "topic": "homeassistant/light/desk_bias/set",
+      "sync": true,
+      "power": true,
+      "brightness": 0.8,
+      "min_interval_ms": 100
+    }
+  ]
+}

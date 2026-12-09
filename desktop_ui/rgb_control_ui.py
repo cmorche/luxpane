@@ -216,6 +216,7 @@ class ControlPanelWindow(QWidget):
                 padding: 4px 10px;
             }
             QPushButton:hover { border-color: #88c0d0; }
+            QPushButton:checked { background-color: #2c4a75; border-color: #60a5fa; color: #ffffff; }
             QComboBox {
                 background-color: #262b36;
                 color: #e5e9f0;
@@ -237,6 +238,18 @@ class ControlPanelWindow(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(8)
+
+        # Scene Presets row
+        self._scene_btns: dict[str, QPushButton] = {}
+        scene_row = QHBoxLayout()
+        scene_row.setSpacing(5)
+        for sid, label in (("day", "Day"), ("night", "Night"), ("dark", "Dark"), ("focus", "Focus")):
+            sb = QPushButton(label)
+            sb.setCheckable(True)
+            sb.clicked.connect(lambda _checked=False, s_id=sid: self._on_scene_clicked(s_id))
+            scene_row.addWidget(sb)
+            self._scene_btns[sid] = sb
+        root.addLayout(scene_row)
 
         # Header row: color dot + title + power checkbox + optional close button
         hdr = QHBoxLayout()
@@ -341,6 +354,11 @@ class ControlPanelWindow(QWidget):
         self._period_slider.valueChanged.connect(self._on_period_changed)
         root.addWidget(self._period_slider)
 
+        # Wayland PipeWire Ambient Mode
+        self._ambient_chk = QCheckBox("Ambient Mode (Screen)")
+        self._ambient_chk.toggled.connect(self._on_ambient_toggled)
+        root.addWidget(self._ambient_chk)
+
         # Independent QMK Keyboard container
         self._kbd_box = QWidget()
         kl = QVBoxLayout(self._kbd_box)
@@ -412,12 +430,25 @@ class ControlPanelWindow(QWidget):
         kl.addWidget(self._kbd_controls)
         root.addWidget(self._kbd_box)
 
+        # Dynamic WLED / Home Assistant accessories container
+        self._acc_box = QWidget()
+        self._acc_layout = QVBoxLayout(self._acc_box)
+        self._acc_layout.setContentsMargins(0, 0, 0, 0)
+        self._acc_layout.setSpacing(6)
+        root.addWidget(self._acc_box)
+
         # Active Display Brightness container (populated dynamically)
         self._displays_box = QWidget()
         self._displays_layout = QVBoxLayout(self._displays_box)
         self._displays_layout.setContentsMargins(0, 0, 0, 0)
         self._displays_layout.setSpacing(6)
         root.addWidget(self._displays_box)
+
+        root.addWidget(self._sep())
+        self._lock_auto_chk = QCheckBox("Auto-Off LEDs on Screen Lock")
+        self._lock_auto_chk.setChecked(True)
+        self._lock_auto_chk.toggled.connect(self._on_lock_auto_toggled)
+        root.addWidget(self._lock_auto_chk)
 
         # Error label
         self._err_lbl = QLabel("")
@@ -430,6 +461,84 @@ class ControlPanelWindow(QWidget):
         msg = (msg or "").strip()
         self._err_lbl.setText(msg)
         self._err_lbl.setVisible(bool(msg))
+
+    def _on_scene_clicked(self, scene_id: str) -> None:
+        if self._syncing:
+            return
+        try:
+            err = str(self._iface().ApplyScene(scene_id))
+            self._set_error(err)
+            QTimer.singleShot(250, self.refresh_all)
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _on_ambient_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        try:
+            if checked and self._fade_chk.isChecked():
+                self._syncing = True
+                self._fade_chk.setChecked(False)
+                self._syncing = False
+            err = str(self._iface().SetAmbient(bool(checked)))
+            self._set_error(err)
+            if checked:
+                self._poll_timer.start()
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _on_lock_auto_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        try:
+            self._iface().SetAutoOffOnLock(bool(checked))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _render_accessories(self, acc_list: list[dict]) -> None:
+        while self._acc_layout.count():
+            item = self._acc_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._acc_box.setVisible(bool(acc_list))
+        for acc in acc_list:
+            acc_id = str(acc.get("id", ""))
+            name = str(acc.get("name", acc_id))
+            power = bool(acc.get("power", True))
+            sync = bool(acc.get("sync", True))
+            bri = int(round(float(acc.get("brightness", 0.8)) * 100))
+
+            card = QWidget(self._acc_box)
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(0, 0, 0, 0)
+            cl.setSpacing(4)
+            cl.addWidget(self._sep())
+
+            hr = QHBoxLayout()
+            nl = QLabel(name)
+            nl.setStyleSheet("font-weight: bold;")
+            pchk = QCheckBox("On")
+            pchk.setChecked(power)
+            pchk.toggled.connect(lambda ch, aid=acc_id: self._iface().SetAccessoryPower(aid, bool(ch)))
+            hr.addWidget(nl, 1)
+            hr.addWidget(pchk)
+            cl.addLayout(hr)
+
+            sr = QHBoxLayout()
+            schk = QCheckBox("Sync")
+            schk.setChecked(sync)
+            schk.toggled.connect(lambda ch, aid=acc_id: self._iface().SetAccessorySync(aid, bool(ch)))
+            sl = QSlider(Qt.Orientation.Horizontal)
+            sl.setRange(5, 100)
+            sl.setValue(bri)
+            vl = QLabel(f"{bri}%")
+            vl.setProperty("muted", True)
+            sl.valueChanged.connect(lambda v, aid=acc_id, lbl=vl: (lbl.setText(f"{v}%"), self._iface().SetAccessoryBrightness(aid, v / 100.0)))
+            sr.addWidget(schk)
+            sr.addWidget(sl, 1)
+            sr.addWidget(vl)
+            cl.addLayout(sr)
+            self._acc_layout.addWidget(card)
 
     def _update_dot(self) -> None:
         col = hsv_to_qcolor(self._hue, self._sat, self._bri) if self._power else QColor("#444444")
@@ -485,6 +594,15 @@ class ControlPanelWindow(QWidget):
         self._period_lbl.setVisible(self._fading)
         self._period_slider.setValue(int(round(self._period)))
         self._period_lbl.setText(f"{int(round(self._period))}s")
+
+        self._ambient_chk.setVisible(bool(st.get("ambient_available", True)))
+        self._ambient_chk.setChecked(bool(st.get("ambient", False)))
+        self._lock_auto_chk.setChecked(bool(st.get("auto_off_on_lock", True)))
+        active_scene = str(st.get("active_scene", ""))
+        for sid, btn in self._scene_btns.items():
+            btn.setChecked(sid == active_scene)
+
+        self._render_accessories(st.get("accessories") or [])
 
         self._kbd_box.setVisible(kbd_present)
         self._kbd_title_lbl.setText(kbd_name)

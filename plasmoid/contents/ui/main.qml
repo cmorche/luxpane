@@ -21,6 +21,17 @@ PlasmoidItem {
     property real brightness: 1.0
     property bool fading: false
     property real period: 15.0
+    property bool ambientOn: false
+    property bool ambientAvailable: true
+    property bool autoOffOnLock: true
+    property string activeScene: ""
+    property var scenes: [
+        { id: "day", label: "Day" },
+        { id: "night", label: "Night" },
+        { id: "dark", label: "Dark" },
+        { id: "focus", label: "Focus" }
+    ]
+    property var accessories: []
     property string hexColor: "00d9ff"
 
     property bool kbdPresent: false
@@ -112,6 +123,12 @@ PlasmoidItem {
                         root.brightness = st.brightness
                         root.fading = st.fading
                         root.period = st.period
+                        root.ambientOn = !!st.ambient
+                        root.ambientAvailable = st.ambient_available !== false
+                        root.autoOffOnLock = st.auto_off_on_lock !== false
+                        root.activeScene = st.active_scene || ""
+                        if (st.scenes && st.scenes.length > 0) root.scenes = st.scenes
+                        if (st.accessories) root.accessories = st.accessories
                         root.hexColor = st.hex || root.colorHex(st.hue, st.saturation, st.brightness)
                     }
                     if (!root.kbdHsvInFlight && !root.kbdHsvPending) {
@@ -275,6 +292,46 @@ PlasmoidItem {
         dbusCall("SetMonitorProperty ssi " + quoteShellArg(monId) + " 'brightness' " + Math.round(pct))
     }
 
+    function sendAmbient(enabled) {
+        root.ambientOn = enabled
+        if (enabled) root.fading = false
+        dbusCall("SetAmbient b " + (enabled ? "true" : "false"))
+    }
+
+    function sendAutoOffOnLock(enabled) {
+        root.autoOffOnLock = enabled
+        dbusCall("SetAutoOffOnLock b " + (enabled ? "true" : "false"))
+    }
+
+    function applyScene(sceneId) {
+        root.activeScene = sceneId
+        dbusCall("ApplyScene s " + quoteShellArg(sceneId))
+        asyncMonFetchTimer.restart()
+        sceneRefreshTimer.restart()
+    }
+
+    function sendAccessoryPower(accId, enabled) {
+        dbusCall("SetAccessoryPower sb " + quoteShellArg(accId) + " " + (enabled ? "true" : "false"))
+    }
+
+    function sendAccessorySync(accId, sync) {
+        dbusCall("SetAccessorySync sb " + quoteShellArg(accId) + " " + (sync ? "true" : "false"))
+    }
+
+    function sendAccessoryBrightness(accId, bri) {
+        dbusCall("SetAccessoryBrightness sd " + quoteShellArg(accId) + " " + bri.toFixed(3))
+    }
+
+    Timer {
+        id: sceneRefreshTimer
+        interval: 250
+        repeat: false
+        onTriggered: {
+            root.refreshState()
+            root.refreshMonitors(false)
+        }
+    }
+
     // Unified watchdog timer to clear stuck in-flight flags if a D-Bus call times out
     Timer {
         interval: 1000
@@ -315,9 +372,9 @@ PlasmoidItem {
 
     Timer {
         id: fadePollTimer
-        interval: 1500
+        interval: 1000
         repeat: true
-        running: root.expanded && root.fading && !root.hsvInFlight
+        running: root.expanded && (root.fading || root.ambientOn) && !root.hsvInFlight
         onTriggered: root.refreshState()
     }
 
@@ -391,6 +448,21 @@ PlasmoidItem {
             anchors.right: parent.right
             anchors.margins: Kirigami.Units.largeSpacing
             spacing: Kirigami.Units.smallSpacing
+
+            // ===================== SCENE PRESETS =====================
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Repeater {
+                    model: root.scenes
+                    delegate: PlasmaComponents.Button {
+                        Layout.fillWidth: true
+                        text: modelData.label
+                        highlighted: root.activeScene === modelData.id
+                        onClicked: root.applyScene(modelData.id)
+                    }
+                }
+            }
 
             // ===================== SECTION 1: RGB LIGHTING =====================
             RowLayout {
@@ -619,6 +691,19 @@ PlasmoidItem {
                 }
             }
 
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.ambientAvailable
+                PlasmaComponents.Label {
+                    text: "Ambient Mode (Screen)"
+                    Layout.fillWidth: true
+                }
+                PlasmaComponents.Switch {
+                    checked: root.ambientOn
+                    onToggled: root.sendAmbient(checked)
+                }
+            }
+
             // ===================== SECTION 2: INDEPENDENT QMK KEYBOARD =====================
             Kirigami.Separator {
                 Layout.fillWidth: true
@@ -798,6 +883,58 @@ PlasmoidItem {
                 }
             }
 
+            // ===================== SECTION 2B: WLED / HOME ASSISTANT ACCESSORIES =====================
+            Repeater {
+                model: root.accessories
+                delegate: ColumnLayout {
+                    id: accSection
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    property real localBri: modelData.brightness !== undefined ? modelData.brightness : 0.8
+
+                    Kirigami.Separator { Layout.fillWidth: true }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        PlasmaComponents.Label {
+                            text: modelData.name || modelData.id
+                            font.bold: true
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                        PlasmaComponents.Switch {
+                            checked: !!modelData.power
+                            onToggled: root.sendAccessoryPower(modelData.id, checked)
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: !!modelData.power
+                        PlasmaComponents.Label {
+                            text: "Sync (" + Math.round(accSection.localBri * 100) + "%)"
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            opacity: 0.75
+                        }
+                        PlasmaComponents.CheckBox {
+                            checked: !!modelData.sync
+                            onToggled: root.sendAccessorySync(modelData.id, checked)
+                        }
+                        PlasmaComponents.Slider {
+                            Layout.fillWidth: true
+                            from: 0.05
+                            to: 1.0
+                            stepSize: 0.02
+                            value: accSection.localBri
+                            onMoved: {
+                                accSection.localBri = value
+                                root.sendAccessoryBrightness(modelData.id, value)
+                            }
+                        }
+                    }
+                }
+            }
+
             // ===================== SECTION 3: ACTIVE DISPLAY BRIGHTNESS =====================
             Repeater {
                 model: root.monitors
@@ -860,6 +997,22 @@ PlasmoidItem {
                             dispBriDebounce.restart()
                         }
                     }
+                }
+            }
+
+            Kirigami.Separator { Layout.fillWidth: true }
+
+            RowLayout {
+                Layout.fillWidth: true
+                PlasmaComponents.Label {
+                    text: "Auto-Off LEDs on Screen Lock"
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    opacity: 0.8
+                    Layout.fillWidth: true
+                }
+                PlasmaComponents.Switch {
+                    checked: root.autoOffOnLock
+                    onToggled: root.sendAutoOffOnLock(checked)
                 }
             }
 

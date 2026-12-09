@@ -185,6 +185,36 @@ class LGRGBIndicator extends PanelMenu.Button {
     }
 
     _buildMenu() {
+        // 0. Scene Presets row
+        const sceneItem = new PopupMenu.PopupBaseMenuItem({activate: false});
+        const sceneBox = new St.BoxLayout({style_class: 'lg-rgb-swatch-box', x_expand: true});
+        for (const sc of [
+            {id: 'day', label: 'Day'},
+            {id: 'night', label: 'Night'},
+            {id: 'dark', label: 'Dark'},
+            {id: 'focus', label: 'Focus'},
+        ]) {
+            const btn = new St.Button({
+                label: sc.label,
+                style_class: 'button',
+                x_expand: true,
+                can_focus: true,
+            });
+            btn.connect('clicked', () => {
+                this._dbusCall('ApplyScene', '(s)', [sc.id], err => {
+                    this._setError(err);
+                    this._addTimeout(250, () => {
+                        this._refreshState();
+                        this._refreshMonitors(false);
+                        return GLib.SOURCE_REMOVE;
+                    });
+                });
+            });
+            sceneBox.add_child(btn);
+        }
+        sceneItem.add_child(sceneBox);
+        this.menu.addMenuItem(sceneItem);
+
         // 1. Power switch + Hex readout
         this._powerSwitch = new PopupMenu.PopupSwitchMenuItem('Hexagon RGB', true);
         this._powerSwitch.label.add_style_class_name('lg-rgb-header-label');
@@ -251,6 +281,23 @@ class LGRGBIndicator extends PanelMenu.Button {
         });
         this._periodRow.item.visible = false;
         this.menu.addMenuItem(this._periodRow.item);
+
+        // 6b. Wayland PipeWire Ambient Mode + Lock Auto-Off
+        this._ambientSwitch = new PopupMenu.PopupSwitchMenuItem('Ambient Mode (Screen)', false);
+        this._ambientSwitch.connect('toggled', (_item, state) => {
+            if (!this._syncingUi) {
+                this._dbusCall('SetAmbient', '(b)', [state], err => this._setError(err));
+            }
+        });
+        this.menu.addMenuItem(this._ambientSwitch);
+
+        this._lockAutoSwitch = new PopupMenu.PopupSwitchMenuItem('Auto-Off LEDs on Lock', true);
+        this._lockAutoSwitch.connect('toggled', (_item, state) => {
+            if (!this._syncingUi) {
+                this._dbusCall('SetAutoOffOnLock', '(b)', [state], () => {});
+            }
+        });
+        this.menu.addMenuItem(this._lockAutoSwitch);
 
         // 7. Independent QMK Keyboard section
         this._kbdSep = new PopupMenu.PopupSeparatorMenuItem();
@@ -385,6 +432,13 @@ class LGRGBIndicator extends PanelMenu.Button {
                     this._kbdBrightness = Number(st.kbd_brightness);
                 }
                 this._setError(st.error || '');
+                if (this._ambientSwitch) {
+                    this._ambientSwitch.visible = st.ambient_available !== false;
+                    this._ambientSwitch.setToggleState(Boolean(st.ambient));
+                }
+                if (this._lockAutoSwitch) {
+                    this._lockAutoSwitch.setToggleState(st.auto_off_on_lock !== false);
+                }
                 this._syncSlidersLocal();
             } catch (e) {
                 this._setError('Invalid JSON from daemon');

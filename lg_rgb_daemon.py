@@ -30,6 +30,8 @@ import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
 
+import accessories
+import ambient_wayland
 import lg_rgb
 import monitor_control
 import qmk_srgb
@@ -39,6 +41,63 @@ OBJ_PATH = "/com/local/LGUltraGearRGB"
 IFACE_NAME = "com.local.LGUltraGearRGB"
 STATE_FILE = Path.home() / ".config" / "luxpane" / "state.json"
 LEGACY_STATE_FILE = Path.home() / ".config" / "lg-ultragear-rgb" / "state.json"
+
+DEFAULT_SCENES = {
+    "day": {
+        "label": "Day",
+        "power": True,
+        "hue": 195.0,
+        "saturation": 0.45,
+        "brightness": 0.9,
+        "fading": False,
+        "ambient": False,
+        "kbd_power": True,
+        "sync_keyboard": True,
+        "kbd_brightness": 0.75,
+        "display_brightness": 80,
+    },
+    "night": {
+        "label": "Night",
+        "power": True,
+        "hue": 24.0,
+        "saturation": 0.85,
+        "brightness": 0.45,
+        "fading": False,
+        "ambient": False,
+        "kbd_power": True,
+        "sync_keyboard": True,
+        "kbd_brightness": 0.45,
+        "display_brightness": 35,
+    },
+    "dark": {
+        "label": "Dark",
+        "power": False,
+        "hue": 24.0,
+        "saturation": 0.9,
+        "brightness": 0.25,
+        "fading": False,
+        "ambient": False,
+        "kbd_power": False,
+        "sync_keyboard": False,
+        "kbd_brightness": 0.2,
+        "display_brightness": 15,
+    },
+    "focus": {
+        "label": "Focus",
+        "power": True,
+        "hue": 215.0,
+        "saturation": 0.75,
+        "brightness": 0.65,
+        "fading": False,
+        "ambient": False,
+        "kbd_power": True,
+        "sync_keyboard": False,
+        "kbd_hue": 190.0,
+        "kbd_saturation": 0.25,
+        "kbd_brightness": 0.6,
+        "display_brightness": 65,
+    },
+}
 
 
 class LGRGBService(dbus.service.Object):
@@ -79,6 +138,20 @@ class LGRGBService(dbus.service.Object):
         self._last_tx_time = 0.0
         self._last_rgb_tuple: tuple[int, int, int] | None = None
 
+        # Ambient Mode, Lock Auto-Off, Scenes, and Network Accessories (WLED / Home Assistant)
+        self.ambient = False
+        self.ambient_error = ""
+        self.auto_off_on_lock = True
+        self._screen_locked = False
+        self.active_scene = ""
+        self.scenes: dict[str, dict] = {k: dict(v) for k, v in DEFAULT_SCENES.items()}
+        self._accessories = accessories.AccessoryManager()
+        self._ambient_sampler = ambient_wayland.WaylandAmbientSampler(
+            bus=bus_name.get_bus(),
+            on_color=self._on_ambient_color,
+            on_state=self._on_ambient_state,
+        )
+
         # Cached multi-monitor brightness state populated asynchronously
         self._monitors_lock = threading.Lock()
         self._monitors_cache: list[dict] = []
@@ -87,6 +160,7 @@ class LGRGBService(dbus.service.Object):
         self._load_state()
         self._apply_all_initial()
         self._subscribe_sleep_signals()
+        self._subscribe_lock_signals(bus_name.get_bus())
         self._trigger_monitors_refresh()
 
     # ------------------------------------------------------------------
@@ -111,6 +185,13 @@ class LGRGBService(dbus.service.Object):
             self.kbd_brightness = max(0.0, min(1.0, float(data.get("kbd_brightness", self.brightness))))
             self.kbd_effect = int(data.get("kbd_effect", 1))
             self.kbd_speed = max(0.0, min(1.0, float(data.get("kbd_speed", 0.5))))
+            self.auto_off_on_lock = bool(data.get("auto_off_on_lock", True))
+            if isinstance(data.get("scenes"), dict):
+                merged = {k: dict(v) for k, v in DEFAULT_SCENES.items()}
+                for sid, sc in data["scenes"].items():
+                    if isinstance(sc, dict):
+                        merged[str(sid)] = dict(sc)
+                self.scenes = merged
         except Exception:
             pass
 
@@ -139,6 +220,8 @@ class LGRGBService(dbus.service.Object):
                 "kbd_brightness": round(self.kbd_brightness, 3),
                 "kbd_effect": self.kbd_effect,
                 "kbd_speed": round(self.kbd_speed, 3),
+                "auto_off_on_lock": self.auto_off_on_lock,
+                "scenes": self.scenes,
             }
             tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             os.replace(tmp_path, STATE_FILE)
@@ -162,6 +245,91 @@ class LGRGBService(dbus.service.Object):
             )
         except Exception:
             pass
+
+    def _subscribe_lock_signals(self, session_bus: dbus.SessionBus) -> None:
+        """Listen for screen lock / unlock across KDE, GNOME, and logind."""
+        for iface in ("org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver"):
+            try:
+                session_bus.add_signal_receiver(
+                    self._on_screen_lock_changed,
+                    signal_name="ActiveChanged",
+                    dbus_interface=iface,
+                )
+            except Exception:
+                pass
+        try:
+            sys_bus = dbus.SystemBus()
+            sys_bus.add_signal_receiver(
+                lambda: self._on_screen_lock_changed(True),
+                signal_name="Lock",
+                dbus_interface="org.freedesktop.login1.Session",
+                bus_name="org.freedesktop.login1",
+            )
+            sys_bus.add_signal_receiver(
+                lambda: self._on_screen_lock_changed(False),
+                signal_name="Unlock",
+                dbus_interface="org.freedesktop.login1.Session",
+                bus_name="org.freedesktop.login1",
+            )
+        except Exception:
+            pass
+
+    def _on_screen_lock_changed(self, locked: bool) -> None:
+        is_locked = bool(locked)
+        if is_locked == self._screen_locked:
+            return
+        self._screen_locked = is_locked
+        if not self.auto_off_on_lock:
+            return
+
+        if is_locked:
+            self._stop_fade_timer()
+            if self.ambient:
+                self._ambient_sampler.stop()
+            self._mode_active = False
+            self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["off"])
+            try:
+                self._kbd_dev.open()
+                self._kbd_dev.set_off()
+                self._kbd_solid_active = False
+            except Exception:
+                pass
+            self._accessories.suspend_all()
+        else:
+            # Unlock: restore all lights cleanly
+            if self.power:
+                self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["on"])
+                if self.ambient:
+                    self._ambient_sampler.start()
+                elif self.fading:
+                    self._start_fade_timer()
+                else:
+                    self._apply_display_hsv(force=True)
+            if self.kbd_power:
+                self._kbd_solid_active = False
+                self._apply_keyboard_state(force=True)
+            rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
+            self._accessories.restore_all(self.power, rgb)
+
+    def _on_ambient_state(self, active: bool, error: str) -> bool:
+        self.ambient = bool(active)
+        self.ambient_error = str(error or "")
+        return False
+
+    def _on_ambient_color(self, hue_deg: float, sat_lin: float, _val: float) -> bool:
+        if not self.ambient or self._screen_locked:
+            return False
+        self.hue = float(hue_deg) % 360.0
+        self.saturation = max(0.0, min(1.0, float(sat_lin)))
+        if self.power:
+            self._apply_display_hsv(force=False)
+        else:
+            rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
+            self.hex_color = f"{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+            self._accessories.sync_all_rgb(False, *rgb)
+        if self.sync_keyboard and self.kbd_power:
+            self._apply_keyboard_state(force=False)
+        return False
 
     def _on_prepare_for_sleep(self, sleeping: bool) -> None:
         if bool(sleeping):
@@ -274,6 +442,7 @@ class LGRGBService(dbus.service.Object):
             if self._send_lg_rgb(*rgb):
                 self._last_tx_time = now
                 self._last_rgb_tuple = rgb
+        self._accessories.sync_all_rgb(self.power, *rgb)
 
     def _apply_keyboard_state(self, force: bool = False) -> None:
         """Apply current independent or synced lighting state to the QMK keyboard."""
@@ -347,10 +516,11 @@ class LGRGBService(dbus.service.Object):
                         self._last_rgb_tuple = rgb
             if self.sync_keyboard and self.kbd_power:
                 self._apply_keyboard_state(force=False)
+            self._accessories.sync_all_rgb(self.power, *rgb)
         return True
 
     def _combined_error(self) -> str:
-        parts = [e for e in (self.last_error, self.kbd_error) if e]
+        parts = [e for e in (self.last_error, self.kbd_error, self.ambient_error) if e]
         return " | ".join(parts)
 
     # ------------------------------------------------------------------
@@ -361,11 +531,17 @@ class LGRGBService(dbus.service.Object):
     def SetPower(self, enabled: bool) -> str:
         """Toggle Display RGB (LG Hexagon) power independently of keyboard lighting."""
         self.power = bool(enabled)
+        self.active_scene = ""
         if not self.power:
             if not (self.sync_keyboard and self.kbd_power):
                 self._stop_fade_timer()
+                if self.ambient:
+                    self.ambient = False
+                    self._ambient_sampler.stop()
             self._mode_active = False
             self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["off"])
+            rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
+            self._accessories.sync_all_rgb(False, *rgb)
         else:
             self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["on"])
             self._mode_active = False
@@ -382,7 +558,11 @@ class LGRGBService(dbus.service.Object):
         self.saturation = max(0.0, min(1.0, float(saturation)))
         self.brightness = max(0.0, min(1.0, float(brightness)))
         self.fading = False
+        self.active_scene = ""
         self._stop_fade_timer()
+        if self.ambient:
+            self.ambient = False
+            self._ambient_sampler.stop()
         if not self.power:
             self.power = True
             self._mode_active = False
@@ -397,7 +577,11 @@ class LGRGBService(dbus.service.Object):
         self.fading = bool(enabled)
         self.period = max(1.0, float(period))
         self.brightness = max(0.0, min(1.0, float(brightness)))
+        self.active_scene = ""
         if self.fading:
+            if self.ambient:
+                self.ambient = False
+                self._ambient_sampler.stop()
             if not self.power and not (self.sync_keyboard and self.kbd_power):
                 self.power = True
             self._start_fade_timer()
@@ -409,6 +593,35 @@ class LGRGBService(dbus.service.Object):
                 self._apply_keyboard_state(force=False)
         self._schedule_save_state()
         return self._combined_error()
+
+    @dbus.service.method(IFACE_NAME, in_signature="b", out_signature="s")
+    def SetAmbient(self, enabled: bool) -> str:
+        """Toggle Wayland PipeWire Ambient Mode (single-zone screen color tracking)."""
+        want = bool(enabled)
+        self.active_scene = ""
+        if want:
+            self.fading = False
+            self._stop_fade_timer()
+            if not self.power and not (self.sync_keyboard and self.kbd_power):
+                self.power = True
+            ok, err = self._ambient_sampler.start()
+            self.ambient = ok
+            self.ambient_error = err
+        else:
+            self.ambient = False
+            self.ambient_error = ""
+            self._ambient_sampler.stop()
+            if self.power:
+                self._apply_display_hsv(force=True)
+        self._schedule_save_state()
+        return self._combined_error()
+
+    @dbus.service.method(IFACE_NAME, in_signature="b", out_signature="s")
+    def SetAutoOffOnLock(self, enabled: bool) -> str:
+        """Enable or disable automatic LED shutoff on screen lock and restore on unlock."""
+        self.auto_off_on_lock = bool(enabled)
+        self._schedule_save_state()
+        return ""
 
     # ------------------------------------------------------------------
     # D-Bus Methods: Independent QMK Keyboard / Accessory Controls
@@ -496,6 +709,15 @@ class LGRGBService(dbus.service.Object):
                 "brightness": round(self.brightness, 3),
                 "fading": self.fading,
                 "period": round(self.period, 1),
+                "ambient": self.ambient,
+                "ambient_available": self._ambient_sampler.available,
+                "auto_off_on_lock": self.auto_off_on_lock,
+                "active_scene": self.active_scene,
+                "scenes": [
+                    {"id": sid, "label": str(sc.get("label") or sid.title())}
+                    for sid, sc in self.scenes.items()
+                ],
+                "accessories": self._accessories.list_accessories(),
                 "kbd_power": self.kbd_power,
                 "sync_keyboard": self.sync_keyboard,
                 "kbd_present": kbd_present,
@@ -561,6 +783,150 @@ class LGRGBService(dbus.service.Object):
                     m["brightness"] = ival
 
         return monitor_control.set_monitor_property(mid, pname, ival)
+
+    # ------------------------------------------------------------------
+    # D-Bus Methods: Scene Presets
+    # ------------------------------------------------------------------
+
+    @dbus.service.method(IFACE_NAME, in_signature="", out_signature="s")
+    def GetScenesJson(self) -> str:
+        return json.dumps(self.scenes)
+
+    @dbus.service.method(IFACE_NAME, in_signature="s", out_signature="s")
+    def ApplyScene(self, scene_id: str) -> str:
+        sid = str(scene_id).strip().lower()
+        sc = self.scenes.get(sid)
+        if not isinstance(sc, dict):
+            return f"Unknown scene: {sid}"
+
+        self.active_scene = sid
+        self._stop_fade_timer()
+        if self.ambient:
+            self.ambient = False
+            self._ambient_sampler.stop()
+
+        self.power = bool(sc.get("power", True))
+        self.hue = float(sc.get("hue", self.hue)) % 360.0
+        self.saturation = max(0.0, min(1.0, float(sc.get("saturation", self.saturation))))
+        self.brightness = max(0.0, min(1.0, float(sc.get("brightness", self.brightness))))
+        self.fading = bool(sc.get("fading", False))
+
+        self.kbd_power = bool(sc.get("kbd_power", self.kbd_power))
+        self.sync_keyboard = bool(sc.get("sync_keyboard", self.sync_keyboard))
+        if "kbd_hue" in sc:
+            self.kbd_hue = float(sc["kbd_hue"]) % 360.0
+        if "kbd_saturation" in sc:
+            self.kbd_saturation = max(0.0, min(1.0, float(sc["kbd_saturation"])))
+        if "kbd_brightness" in sc:
+            self.kbd_brightness = max(0.0, min(1.0, float(sc["kbd_brightness"])))
+
+        if self.power:
+            self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["on"])
+            self._mode_active = False
+            if self.fading:
+                self._start_fade_timer()
+            else:
+                self._apply_display_hsv(force=True)
+        else:
+            self._mode_active = False
+            self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["off"])
+            rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
+            self._accessories.sync_all_rgb(False, *rgb)
+
+        self._kbd_solid_active = False
+        self._apply_keyboard_state(force=True)
+
+        if bool(sc.get("ambient", False)):
+            ok, err = self._ambient_sampler.start()
+            self.ambient = ok
+            self.ambient_error = err
+
+        # Apply display brightness asynchronously so UI stays snappy
+        disp_bri = sc.get("display_brightness")
+        if disp_bri is not None:
+            def apply_displays() -> None:
+                with self._monitors_lock:
+                    mons = list(self._monitors_cache)
+                if not mons:
+                    mons = monitor_control.get_all_monitors_state(include_internal=False, brightness_only=True)
+                    with self._monitors_lock:
+                        self._monitors_cache = mons
+                for m in mons:
+                    mid = m.get("id")
+                    if not mid:
+                        continue
+                    target = disp_bri.get(mid) if isinstance(disp_bri, dict) else int(disp_bri)
+                    if target is None:
+                        continue
+                    target = max(0, min(100, int(target)))
+                    monitor_control.set_monitor_property(mid, "brightness", target)
+                    with self._monitors_lock:
+                        for cm in self._monitors_cache:
+                            if cm.get("id") == mid:
+                                cm["brightness"] = target
+
+            threading.Thread(target=apply_displays, daemon=True).start()
+
+        self._schedule_save_state()
+        return self._combined_error()
+
+    @dbus.service.method(IFACE_NAME, in_signature="ss", out_signature="s")
+    def SaveScene(self, scene_id: str, label: str) -> str:
+        sid = str(scene_id).strip().lower()
+        if not sid:
+            return "Scene id is required"
+        with self._monitors_lock:
+            disp_map = {
+                m["id"]: int(m["brightness"])
+                for m in self._monitors_cache
+                if m.get("id") and int(m.get("brightness", -1)) >= 0
+            }
+        self.scenes[sid] = {
+            "label": str(label).strip() or sid.title(),
+            "power": self.power,
+            "hue": round(self.hue, 1),
+            "saturation": round(self.saturation, 3),
+            "brightness": round(self.brightness, 3),
+            "fading": self.fading,
+            "ambient": self.ambient,
+            "kbd_power": self.kbd_power,
+            "sync_keyboard": self.sync_keyboard,
+            "kbd_hue": round(self.kbd_hue, 1),
+            "kbd_saturation": round(self.kbd_saturation, 3),
+            "kbd_brightness": round(self.kbd_brightness, 3),
+            "display_brightness": disp_map if disp_map else 60,
+        }
+        self.active_scene = sid
+        self._schedule_save_state()
+        return ""
+
+    # ------------------------------------------------------------------
+    # D-Bus Methods: Network Accessories (WLED & Home Assistant)
+    # ------------------------------------------------------------------
+
+    @dbus.service.method(IFACE_NAME, in_signature="", out_signature="s")
+    def GetAccessoriesJson(self) -> str:
+        return json.dumps(self._accessories.list_accessories())
+
+    @dbus.service.method(IFACE_NAME, in_signature="", out_signature="s")
+    def ReloadAccessories(self) -> str:
+        return json.dumps(self._accessories.reload())
+
+    @dbus.service.method(IFACE_NAME, in_signature="sb", out_signature="s")
+    def SetAccessoryPower(self, acc_id: str, enabled: bool) -> str:
+        ok = self._accessories.set_accessory_power(str(acc_id), bool(enabled))
+        return "" if ok else f"Unknown accessory: {acc_id}"
+
+    @dbus.service.method(IFACE_NAME, in_signature="sb", out_signature="s")
+    def SetAccessorySync(self, acc_id: str, sync: bool) -> str:
+        rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
+        ok = self._accessories.set_accessory_sync(str(acc_id), bool(sync), rgb, self.power)
+        return "" if ok else f"Unknown accessory: {acc_id}"
+
+    @dbus.service.method(IFACE_NAME, in_signature="sd", out_signature="s")
+    def SetAccessoryBrightness(self, acc_id: str, brightness: float) -> str:
+        ok = self._accessories.set_accessory_brightness(str(acc_id), float(brightness), self.power)
+        return "" if ok else f"Unknown accessory: {acc_id}"
 
 
 def main() -> None:

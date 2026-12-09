@@ -25,6 +25,14 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
    - **LG USB HID-I2C** (`043e:9a8a` / `9a39` / `9a40`, Usage Page `0xFF00`) -- tunnels full DDC/CI over USB, bypassing DisplayPort MST hub and Thunderbolt dock limitations.
    - **Gigabyte USB Billboard** (`2109:8883`) -- USB control-transfer OSD/KVM driver for M-series panels (with automatic echo validation for pure Billboard `2109:8884` revisions).
    - **KDE `org.kde.ScreenBrightness`**, **GNOME `org.gnome.SettingsDaemon.Power.Screen`**, and **`systemd-logind` / `brightnessctl`** -- seamless Wayland/HDR and internal panel brightness integration across every Linux desktop.
+4. **WLED & Home Assistant Accessories (`accessories.py`)**
+   - Zero-dependency async clients for **WLED** (`POST /json/state`), **Home Assistant REST API** (`/api/services/light/turn_on|turn_off`), and **Home Assistant / ESPHome MQTT JSON** lights (stdlib MQTT 3.1.1 over raw TCP sockets).
+   - Configured in `~/.config/luxpane/accessories.json` (see `accessories.example.json`); each accessory exposes independent power, sync, and brightness controls in the widget.
+5. **Wayland PipeWire Ambient Mode (`ambient_wayland.py`)**
+   - Uses XDG Desktop Portal (`org.freedesktop.portal.ScreenCast` with `persist_mode=2` restore tokens) and GStreamer `pipewiresrc` downscaled to 32x18 RGB at 12-15 fps for low-CPU single-zone ambient bias lighting with exponential smoothing.
+6. **Scene Presets & Automatic Lock-Screen / Sleep Recovery (`lg_rgb_daemon.py` + `luxpane_cli.py`)**
+   - One-click **Day / Night / Dark / Focus** scene presets (customizable via `luxpane_cli.py save-scene`) applying Display RGB, QMK keyboard, accessories, and display brightness together.
+   - Subscribes to `org.freedesktop.ScreenSaver`, `org.gnome.ScreenSaver`, and `org.freedesktop.login1` (`Lock`/`Unlock` + `PrepareForSleep`) to turn off desk LEDs automatically on lock and recover QMK/USB lighting cleanly on wake.
 
 ## Desktop Environments Supported
 
@@ -90,6 +98,12 @@ python3 qmk_srgb.py effect rainbow_chevron --speed 0.5
 # Unified display brightness & VCP controls
 python3 monitor_control.py list
 python3 monitor_control.py set <monitor_id> brightness 50
+
+# LuxPane D-Bus CLI (ideal for hotkeys & scripts)
+python3 luxpane_cli.py scene night
+python3 luxpane_cli.py ambient toggle
+python3 luxpane_cli.py lock-auto-off on
+python3 accessories.py init-config
 ```
 
 ## License
