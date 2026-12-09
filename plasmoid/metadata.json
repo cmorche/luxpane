@@ -7,11 +7,11 @@
             }
         ],
         "Category": "System Information",
-        "Description": "Control LG UltraGear 27GS95QE-B rear Hexagon RGB lighting",
+        "Description": "LuxPane single-pane desktop lighting and display brightness control",
         "Icon": "preferences-desktop-color",
         "Id": "com.local.lgultragearrgb",
         "License": "MIT",
-        "Name": "LG UltraGear RGB",
+        "Name": "LuxPane",
         "Version": "1.0"
     },
     "X-Plasma-API-Minimum-Version": "6.0"

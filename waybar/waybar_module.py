@@ -36,7 +36,7 @@ def print_status() -> int:
         st = json.loads(str(iface.GetStateJson()))
         monitors = json.loads(str(iface.GetAllMonitorsJson(False)))
     except Exception:
-        print(json.dumps({"text": "RGB --", "class": "disconnected", "tooltip": "lg-ultragear-rgb.service not running"}))
+        print(json.dumps({"text": "RGB --", "class": "disconnected", "tooltip": "luxpane.service not running"}))
         return 0
 
     power = bool(st.get("power", False))
@@ -78,7 +78,7 @@ def print_status() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Waybar helper for LG UltraGear RGB & Display Controls.")
+    parser = argparse.ArgumentParser(description="LuxPane Waybar status and action helper.")
     parser.add_argument("--toggle-power", action="store_true")
     parser.add_argument("--toggle-fade", action="store_true")
     parser.add_argument("--bri-up", action="store_true")

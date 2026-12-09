@@ -1,0 +1,12 @@
+{
+  "uuid": "luxpane@16bit.io",
+  "name": "LuxPane",
+  "description": "Single-pane control menu for display ambient RGB, QMK keyboard lighting, and active display brightness.",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48"
+  ],
+  "url": "https://16bit.io/luxpane.html"
+}

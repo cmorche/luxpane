@@ -1,5 +1,5 @@
 /*
- * GNOME Shell 45-48+ Extension for LG UltraGear RGB, QMK Keyboards, and Display Brightness.
+ * LuxPane GNOME Shell 45-48+ Extension for Display Ambient RGB, QMK Keyboards, and Display Brightness.
  * Communicates asynchronously with com.local.LGUltraGearRGB on the session D-Bus.
  */
 import Clutter from 'gi://Clutter';
@@ -68,7 +68,7 @@ function hsvToHex(hDeg, sSlider, v) {
 const LGRGBIndicator = GObject.registerClass(
 class LGRGBIndicator extends PanelMenu.Button {
     _init() {
-        super._init(0.0, 'LG UltraGear RGB & Display Controls', false);
+        super._init(0.0, 'LuxPane', false);
 
         this._power = true;
         this._hue = 190.0;

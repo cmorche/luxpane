@@ -1,4 +1,4 @@
-# GNOME Shell Extension (`lg-ultragear-rgb@16bit.io`)
+# LuxPane GNOME Shell Extension (`luxpane@16bit.io`)
 
 Native ESModule GNOME Shell extension targeting GNOME 45, 46, 47, and 48+.
 
@@ -21,8 +21,8 @@ From the repository root:
 ./install.sh --gnome
 ```
 
-On Wayland GNOME sessions, log out and log back in once so GNOME Shell discovers the newly installed extension directory (`~/.local/share/gnome-shell/extensions/lg-ultragear-rgb@16bit.io`), then enable it:
+On Wayland GNOME sessions, log out and log back in once so GNOME Shell discovers the newly installed extension directory (`~/.local/share/gnome-shell/extensions/luxpane@16bit.io`), then enable it:
 
 ```bash
-gnome-extensions enable lg-ultragear-rgb@16bit.io
+gnome-extensions enable luxpane@16bit.io
 ```

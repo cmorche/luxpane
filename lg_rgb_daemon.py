@@ -37,7 +37,8 @@ import qmk_srgb
 BUS_NAME = "com.local.LGUltraGearRGB"
 OBJ_PATH = "/com/local/LGUltraGearRGB"
 IFACE_NAME = "com.local.LGUltraGearRGB"
-STATE_FILE = Path.home() / ".config" / "lg-ultragear-rgb" / "state.json"
+STATE_FILE = Path.home() / ".config" / "luxpane" / "state.json"
+LEGACY_STATE_FILE = Path.home() / ".config" / "lg-ultragear-rgb" / "state.json"
 
 
 class LGRGBService(dbus.service.Object):
@@ -94,7 +95,8 @@ class LGRGBService(dbus.service.Object):
 
     def _load_state(self) -> None:
         try:
-            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            src = STATE_FILE if STATE_FILE.exists() else LEGACY_STATE_FILE
+            data = json.loads(src.read_text(encoding="utf-8"))
             self.power = bool(data.get("power", True))
             self.hue = float(data.get("hue", 190.0)) % 360.0
             self.saturation = max(0.0, min(1.0, float(data.get("saturation", 1.0))))

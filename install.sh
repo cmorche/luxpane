@@ -6,19 +6,19 @@ SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
 MODE="${1:-auto}"
 
 install_daemon() {
-    echo "Installing session D-Bus service (lg-ultragear-rgb.service)..."
+    echo "Installing session D-Bus service (luxpane.service)..."
     mkdir -p "${SYSTEMD_USER_DIR}"
     sed "s|__INSTALL_DIR__|${REPO_DIR}|g" \
-        "${REPO_DIR}/systemd/lg-ultragear-rgb.service.in" \
-        > "${SYSTEMD_USER_DIR}/lg-ultragear-rgb.service"
+        "${REPO_DIR}/systemd/luxpane.service.in" \
+        > "${SYSTEMD_USER_DIR}/luxpane.service"
     systemctl --user daemon-reload
-    systemctl --user enable lg-ultragear-rgb.service
-    systemctl --user restart lg-ultragear-rgb.service
+    systemctl --user enable luxpane.service
+    systemctl --user restart luxpane.service
 }
 
 install_kde() {
     if command -v kpackagetool6 >/dev/null 2>&1; then
-        echo "Installing KDE Plasma 6 applet (com.local.lgultragearrgb)..."
+        echo "Installing KDE Plasma 6 applet (LuxPane)..."
         kpackagetool6 -t Plasma/Applet -i "${REPO_DIR}/plasmoid" 2>/dev/null \
             || kpackagetool6 -t Plasma/Applet -u "${REPO_DIR}/plasmoid"
     else
@@ -27,7 +27,7 @@ install_kde() {
 }
 
 install_gnome() {
-    local ext_uuid="lg-ultragear-rgb@16bit.io"
+    local ext_uuid="luxpane@16bit.io"
     local dest="${HOME}/.local/share/gnome-shell/extensions/${ext_uuid}"
     echo "Installing GNOME Shell extension to ${dest}..."
     mkdir -p "${dest}"
@@ -40,7 +40,7 @@ install_gnome() {
 }
 
 install_waybar() {
-    local out_dir="${HOME}/.config/lg-ultragear-rgb"
+    local out_dir="${HOME}/.config/luxpane"
     mkdir -p "${out_dir}"
     sed "s|__INSTALL_DIR__|${REPO_DIR}|g" \
         "${REPO_DIR}/waybar/waybar-config.snippet.jsonc" \
@@ -50,14 +50,14 @@ install_waybar() {
 }
 
 install_tray() {
-    echo "Installing StatusNotifier / XEmbed system tray service (lg-ultragear-rgb-tray.service)..."
+    echo "Installing StatusNotifier / XEmbed system tray service (luxpane-tray.service)..."
     mkdir -p "${SYSTEMD_USER_DIR}"
     sed "s|__INSTALL_DIR__|${REPO_DIR}|g" \
-        "${REPO_DIR}/systemd/lg-ultragear-rgb-tray.service.in" \
-        > "${SYSTEMD_USER_DIR}/lg-ultragear-rgb-tray.service"
+        "${REPO_DIR}/systemd/luxpane-tray.service.in" \
+        > "${SYSTEMD_USER_DIR}/luxpane-tray.service"
     systemctl --user daemon-reload
-    systemctl --user enable lg-ultragear-rgb-tray.service
-    systemctl --user restart lg-ultragear-rgb-tray.service
+    systemctl --user enable luxpane-tray.service
+    systemctl --user restart luxpane-tray.service
 }
 
 install_daemon

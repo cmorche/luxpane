@@ -1,6 +1,9 @@
-# LG UltraGear RGB, QMK Keyboard Sync, and Unified Linux Display Controls
+# LuxPane
 
-A cross-desktop Linux lighting and display brightness suite featuring zero-dependency hardware drivers, a session D-Bus daemon, native panel widgets for **KDE Plasma 6**, **GNOME Shell**, **Hyprland / Sway / Niri (Waybar)**, and **XFCE / Cinnamon / COSMIC / i3 (System Tray)**, plus **OpenRGB** and **SignalRGB** implementations.
+A unified, single-pane Linux desktop lighting and display brightness suite featuring zero-dependency hardware drivers, a session D-Bus daemon, native panel widgets for **KDE Plasma 6**, **GNOME Shell**, **Hyprland / Sway / Niri (Waybar)**, and **XFCE / Cinnamon / COSMIC / i3 (System Tray)**, plus **OpenRGB** and **SignalRGB** implementations.
+
+- **Interactive web preview & downloads:** https://16bit.io/luxpane.html
+- **Repository:** https://github.com/cmorche/luxpane
 
 ## Screenshots
 

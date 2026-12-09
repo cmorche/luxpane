@@ -4,7 +4,7 @@
 
 1. **Floating Popover Mode (`--toggle`):**
    - Ideal for **Waybar** (Hyprland, Sway, Niri, River), **Polybar**, **rofi/wofi** scripts, or WM keybindings.
-   - Uses a per-user Unix domain socket (`$XDG_RUNTIME_DIR/lg-ultragear-rgb-ui-<uid>.sock`) so invoking `--toggle` a second time closes the active popover immediately.
+   - Uses a per-user Unix domain socket (`$XDG_RUNTIME_DIR/luxpane-ui-<uid>.sock`) so invoking `--toggle` a second time closes the active popover immediately.
 2. **System Tray Mode (`--tray`):**
    - Ideal for **XFCE**, **Cinnamon**, **MATE**, **COSMIC**, **Budgie**, **LXQt**, **i3**, and Waybar's `tray` module.
    - Renders a live dynamic StatusNotifier / XEmbed tray icon colored to match the active RGB state.

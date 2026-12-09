@@ -1,5 +1,5 @@
 [Unit]
-Description=Unified Monitor Controls, LG UltraGear RGB, and QMK Lighting D-Bus Service
+Description=LuxPane Unified Display Brightness, Ambient RGB, and QMK Lighting D-Bus Service
 After=graphical-session.target
 
 [Service]

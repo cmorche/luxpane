@@ -1,7 +1,7 @@
 [Unit]
-Description=LG UltraGear RGB & Display Controls System Tray Applet
-After=graphical-session.target lg-ultragear-rgb.service
-Requires=lg-ultragear-rgb.service
+Description=LuxPane System Tray Applet
+After=graphical-session.target luxpane.service
+Requires=luxpane.service
 
 [Service]
 Type=simple

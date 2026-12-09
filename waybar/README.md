@@ -17,7 +17,7 @@ sudo modprobe i2c-dev
    sudo udevadm control --reload-rules && sudo udevadm trigger
    ./install.sh --waybar
    ```
-2. Merge `~/.config/lg-ultragear-rgb/waybar-config.jsonc` into `~/.config/waybar/config.jsonc` and add `"custom/lg-rgb"` to `modules-right`.
+2. Merge `~/.config/luxpane/waybar-config.jsonc` into `~/.config/waybar/config.jsonc` and add `"custom/lg-rgb"` to `modules-right`.
 3. Optional: append `waybar/waybar-style.snippet.css` to `~/.config/waybar/style.css`.
 4. Add the floating popover window rules from `waybar/compositor-rules.snippet.conf` to `~/.config/hypr/hyprland.conf` (or `~/.config/sway/config`).
 

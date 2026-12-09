@@ -96,7 +96,7 @@ def render_tray_icon(color: QColor, power_on: bool) -> QIcon:
 
 def get_ipc_socket_path() -> Path:
     runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    return Path(runtime) / f"lg-ultragear-rgb-ui-{os.getuid()}.sock"
+    return Path(runtime) / f"luxpane-ui-{os.getuid()}.sock"
 
 
 class RainbowBar(QWidget):
@@ -136,7 +136,7 @@ class ControlPanelWindow(QWidget):
             flags = Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
         super().__init__(None, flags)
         self.popup_mode = popup_mode
-        self.setWindowTitle("LG UltraGear RGB & Display Controls")
+        self.setWindowTitle("LuxPane")
         self.setObjectName("LGUltraGearPopup")
         self.setMinimumWidth(340)
 
@@ -757,7 +757,7 @@ def run_popup_toggle() -> int:
     server.setblocking(False)
 
     app = QApplication(sys.argv)
-    app.setDesktopFileName("lg-ultragear-rgb-popup")
+    app.setDesktopFileName("luxpane-popup")
     win = ControlPanelWindow(popup_mode=True)
 
     # Position near mouse cursor on X11; Wayland compositors apply window rules on app_id.
@@ -798,11 +798,11 @@ def run_tray() -> int:
     """Run as a persistent StatusNotifier / XEmbed system tray applet."""
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setDesktopFileName("lg-ultragear-rgb-tray")
+    app.setDesktopFileName("luxpane-tray")
 
     win = ControlPanelWindow(popup_mode=True)
     tray = QSystemTrayIcon(render_tray_icon(QColor("#00d9ff"), True), app)
-    tray.setToolTip("LG UltraGear RGB & Display Controls")
+    tray.setToolTip("LuxPane")
 
     def on_visual(col: QColor, power: bool) -> None:
         tray.setIcon(render_tray_icon(col, power))
@@ -857,7 +857,7 @@ def run_tray() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="PyQt6 control popover and system tray UI for LG UltraGear RGB.")
+    parser = argparse.ArgumentParser(description="LuxPane PyQt6 control popover and system tray UI.")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--toggle", action="store_true", help="Toggle floating popover (for Waybar / Hyprland / Sway)")
     group.add_argument("--tray", action="store_true", help="Run persistent system tray icon (XFCE / Cinnamon / i3 / Waybar tray)")
