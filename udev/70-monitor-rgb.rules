@@ -22,3 +22,8 @@ ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="3434", TEST=="power/persist", 
 
 # Standard I2C display buses for ddcutil
 KERNEL=="i2c-[0-9]*", SUBSYSTEM=="i2c-dev", MODE="0660", TAG+="uaccess"
+
+# Espressif ESP32-S3 USB-Serial/JTAG (e.g., Vobot Mini Dock in Developer Mode)
+# Prevent ModemManager from sending AT probes that can wedge MicroPython REPL writes.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", MODE="0660", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="usb", ATTR{idVendor}=="303a", ATTR{idProduct}=="1001", ENV{ID_MM_DEVICE_IGNORE}="1"
