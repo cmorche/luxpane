@@ -180,7 +180,7 @@ class WinSessionLockFilter(QAbstractNativeEventFilter):
 
 
 class BrightnessOsdWindow(QWidget):
-    """Frameless Windows 11-style brightness OSD pill for tray scroll and hotkeys."""
+    """Frameless Windows 11-style multi-display brightness OSD card for tray scroll and hotkeys."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -192,22 +192,24 @@ class BrightnessOsdWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedSize(280, 54)
-        self._pct = 50
-        self._label = "Displays"
+        self._items: list[tuple[str, int]] = [("Displays", 50)]
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
-        self._hide_timer.setInterval(1350)
+        self._hide_timer.setInterval(1450)
         self._hide_timer.timeout.connect(self.hide)
 
-    def show_osd(self, pct: int, label: str = "Displays") -> None:
-        self._pct = max(0, min(100, int(pct)))
-        self._label = label
-        screen = QGuiApplication.primaryScreen()
+    def show_osd_monitors(self, items: list[tuple[str, int]]) -> None:
+        if not items:
+            return
+        self._items = [(str(n), max(0, min(100, int(b)))) for n, b in items]
+        w = 320
+        h = 34 + (38 * len(self._items)) + 10
+        self.setFixedSize(w, h)
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         if screen:
             geo = screen.availableGeometry()
-            x = geo.left() + (geo.width() - self.width()) // 2
-            y = geo.bottom() - self.height() - 28
+            x = geo.left() + (geo.width() - w) // 2
+            y = geo.bottom() - h - 32
             self.move(x, y)
         self.update()
         if not self.isVisible():
@@ -219,25 +221,36 @@ class BrightnessOsdWindow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setPen(QColor(65, 75, 96, 220))
-        p.setBrush(QColor(21, 24, 32, 238))
+        p.setBrush(QColor(21, 24, 32, 242))
         p.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), 12, 12)
 
-        p.setPen(QColor("#e5e9f0"))
-        font = p.font()
-        font.setPointSize(9)
-        font.setBold(True)
-        p.setFont(font)
-        p.drawText(16, 22, self._label)
-        p.drawText(self.width() - 52, 22, f"{self._pct}%")
+        hdr_font = p.font()
+        hdr_font.setPointSize(9)
+        hdr_font.setBold(True)
+        p.setFont(hdr_font)
+        p.setPen(QColor("#88c0d0"))
+        title = "Display Brightness" if len(self._items) > 1 else self._items[0][0]
+        p.drawText(16, 23, title)
 
-        bar_x, bar_y, bar_w, bar_h = 16, 33, self.width() - 32, 8
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#2c3344"))
-        p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 4, 4)
-        fill_w = max(0.0, (self._pct / 100.0) * bar_w)
-        if fill_w > 0:
-            p.setBrush(QColor("#38bdf8"))
-            p.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 4, 4)
+        row_font = p.font()
+        row_font.setPointSize(9)
+        row_font.setBold(False)
+        y = 44
+        bar_w = self.width() - 32
+        for name, pct in self._items:
+            p.setFont(row_font)
+            p.setPen(QColor("#e5e9f0"))
+            p.drawText(16, y, name[:32])
+            p.setFont(hdr_font)
+            p.drawText(self.width() - 50, y, f"{pct}%")
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#2c3344"))
+            p.drawRoundedRect(QRectF(16, y + 7, bar_w, 7), 3.5, 3.5)
+            fill_w = max(0.0, (pct / 100.0) * bar_w)
+            if fill_w > 0:
+                p.setBrush(QColor("#38bdf8"))
+                p.drawRoundedRect(QRectF(16, y + 7, max(7.0, fill_w), 7), 3.5, 3.5)
+            y += 38
         p.end()
 
 
@@ -1638,9 +1651,8 @@ def main() -> int:
                 vals.append(nb)
         if vals:
             bri_event.set()
-            avg = int(round(sum(vals) / len(vals)))
-            lbl = target_list[0].get("name", "Displays") if len(target_list) == 1 else "Displays"
-            osd_win.show_osd(avg, str(lbl))
+            osd_items = [(str(d.get("name", "Display")), int(d.get("brightness", 0))) for d in target_list if int(d.get("brightness", -1)) >= 0]
+            osd_win.show_osd_monitors(osd_items)
             if flyout.isVisible():
                 flyout.refresh_displays()
 

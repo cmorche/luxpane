@@ -7,6 +7,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.plasma.plasmoid
+import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.components as PlasmaComponents
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.plasma5support as Plasma5Support
@@ -65,6 +66,7 @@ PlasmoidItem {
     property bool scrollBriInFlight: false
     property int scrollBriPending: 0
     property string scrollScreenHint: ""
+    property var osdMonitors: []
     property string bridgeUrl: ""
     property string bridgeToken: ""
     property int cmdSeq: 0
@@ -249,6 +251,7 @@ PlasmoidItem {
                     var sp = JSON.parse(dataStr)
                     if (sp && sp.monitors && sp.monitors.length > 0) {
                         root.monitors = sp.monitors
+                        root.showMultiDisplayOsd(sp.monitors)
                     }
                 } catch (e) {}
             }
@@ -341,6 +344,33 @@ PlasmoidItem {
         }
     }
 
+    function shortDisplayName(rawName) {
+        var s = String(rawName || "Display")
+        s = s.replace(/GIGA-BYTE TECHNOLOGY CO\.,?\s*LTD\.?\s*/i, "Gigabyte ")
+        s = s.replace(/LG Electronics\s+LG\s+/i, "LG ")
+        s = s.replace(/LG Electronics\s+/i, "LG ")
+        s = s.replace(/\s*\(\d+\.\d+\.\d+\.\d+\)\s*$/, "")
+        return s.trim() || "Display"
+    }
+
+    function showMultiDisplayOsd(monList) {
+        if (!monList || monList.length === 0) return
+        root.osdMonitors = monList
+        try {
+            var scr = compactMouse.Screen || Screen
+            if (scr && scr.width > 0) {
+                var w = osdDialog.width > 0 ? osdDialog.width : (Kirigami.Units.gridUnit * 19 + Kirigami.Units.largeSpacing * 2)
+                var h = osdDialog.height > 0 ? osdDialog.height : (Kirigami.Units.gridUnit * (3 + monList.length * 2.2))
+                osdDialog.x = (scr.virtualX || 0) + Math.round((scr.width - w) / 2)
+                osdDialog.y = (scr.virtualY || 0) + Math.round(scr.height - h - Kirigami.Units.gridUnit * 5)
+            }
+        } catch (e) {}
+        if (!osdDialog.visible) {
+            osdDialog.visible = true
+        }
+        osdHideTimer.restart()
+    }
+
     function flushMonitorScrollDelta() {
         if (root.scrollBriInFlight || root.scrollBriPending === 0) {
             return
@@ -349,7 +379,8 @@ PlasmoidItem {
         root.scrollBriPending = 0
         root.scrollBriInFlight = true
         var hint = root.scrollScreenHint || ""
-        rpcCall("AdjustMonitorsBrightness", [delta, true, hint], "AdjustMonitorsBrightness ibs " + delta + " true " + quoteShellArg(hint))
+        // Pass show_osd=false so our sleek multi-display PlasmaCore.Dialog OSD renders without fighting KDE's generic OSD
+        rpcCall("AdjustMonitorsBrightness", [delta, false, hint], "AdjustMonitorsBrightness ibs " + delta + " false " + quoteShellArg(hint))
     }
 
     function sendPower(val) {
@@ -536,6 +567,101 @@ PlasmoidItem {
         interval: 28
         repeat: false
         onTriggered: root.flushMonitorScrollDelta()
+    }
+
+    Timer {
+        id: osdHideTimer
+        interval: 1500
+        repeat: false
+        onTriggered: osdDialog.visible = false
+    }
+
+    PlasmaCore.Dialog {
+        id: osdDialog
+        visible: false
+        type: PlasmaCore.Dialog.OnScreenDisplay
+        location: PlasmaCore.Types.Floating
+        outputOnly: true
+        flags: Qt.WindowDoesNotAcceptFocus | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.ToolTip
+
+        mainItem: Item {
+            implicitWidth: Kirigami.Units.gridUnit * 19
+            implicitHeight: osdCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+
+            ColumnLayout {
+                id: osdCol
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing * 1.5
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: "video-display-brightness"
+                        implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                        implicitHeight: Kirigami.Units.iconSizes.smallMedium
+                    }
+                    PlasmaComponents.Label {
+                        text: root.osdMonitors.length > 1 ? "Display Brightness" : root.shortDisplayName(root.osdMonitors.length === 1 ? root.osdMonitors[0].name : "Display")
+                        font.bold: true
+                        Layout.fillWidth: true
+                    }
+                    PlasmaComponents.Label {
+                        visible: root.osdMonitors.length > 1
+                        text: root.osdMonitors.length + " displays"
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        opacity: 0.65
+                    }
+                }
+
+                Repeater {
+                    model: root.osdMonitors
+                    delegate: ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        property int pct: Math.max(0, Math.min(100, modelData.brightness !== undefined ? modelData.brightness : 0))
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            PlasmaComponents.Label {
+                                text: root.shortDisplayName(modelData.name)
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                elide: Text.ElideRight
+                                opacity: 0.9
+                                Layout.fillWidth: true
+                            }
+                            PlasmaComponents.Label {
+                                text: pct + "%"
+                                font.bold: true
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                Layout.preferredWidth: Kirigami.Units.gridUnit * 2.4
+                                horizontalAlignment: Text.AlignRight
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 7
+                            radius: 3.5
+                            color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.16)
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: Math.max(pct > 0 ? 7 : 0, parent.width * (pct / 100.0))
+                                radius: 3.5
+                                color: Kirigami.Theme.highlightColor
+                                Behavior on width {
+                                    NumberAnimation { duration: 80; easing.type: Easing.OutCubic }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Timer {

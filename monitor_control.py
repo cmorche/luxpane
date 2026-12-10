@@ -425,7 +425,8 @@ def _set_kde_brightness(kde_name: str, pct: int) -> str:
         disp = dbus.Interface(obj, "org.kde.ScreenBrightness.Display")
         mx = int(props.Get("org.kde.ScreenBrightness.Display", "MaxBrightness")) or 10000
         target = int(round((max(0, min(100, int(pct))) / 100.0) * mx))
-        disp.SetBrightness(dbus.Int32(target), dbus.UInt32(0))
+        # flags=1 (SuppressIndicator) prevents PowerDevil from flashing a duplicate OSD
+        disp.SetBrightness(dbus.Int32(target), dbus.UInt32(1))
         return ""
     except Exception as e:
         return str(e)
