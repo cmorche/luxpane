@@ -250,6 +250,7 @@ class LuxPaneConfigWindow(QWidget):
         self._acc_type.addItem("Home Assistant / ESPHome MQTT", "homeassistant_mqtt")
         self._acc_type.addItem("WLED (ESP8266/ESP32)", "wled")
         self._acc_type.addItem("HyperHDR / Hyperion / HyperK", "hyperhdr")
+        self._acc_type.addItem("Vobot Mini Dock (UDP :19520)", "vobot_mini_dock")
         af.addRow("Type:", self._acc_type)
         self._acc_name = QLineEdit()
         self._acc_name.setPlaceholderText("Desk Lamp / HyperHDR / WLED Strip")
@@ -507,6 +508,9 @@ class LuxPaneConfigWindow(QWidget):
             item["port"] = int(self._acc_port.value())
             item["token"] = self._acc_token.text().strip()
             item["priority"] = 50
+        elif kind == "vobot_mini_dock":
+            item["host"] = host
+            item["port"] = 19520
         self._accessories.append(item)
         self._refresh_lists()
         self._status_lbl.setText(f"Added '{name}' (click Save & Apply)")

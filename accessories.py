@@ -372,6 +372,36 @@ class PhilipsHueTarget(AccessoryTarget):
         self._bridge.set_grouped_light(grouped_id, power, r, g, b, brightness)
 
 
+class VobotMiniDockTarget(AccessoryTarget):
+    """Vobot Mini Dock ambient RGB strip over Wi-Fi UDP (LuxPaneRGB MicroPython app, port 19520)."""
+
+    def __init__(self, cfg: dict[str, Any]):
+        cfg_copy = dict(cfg)
+        cfg_copy.setdefault("min_interval_ms", 50)
+        super().__init__(cfg_copy)
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def send_state(self, power: bool, r: int, g: int, b: int, brightness: float) -> None:
+        host = str(self.cfg.get("host", "")).strip()
+        port = int(self.cfg.get("port", 19520))
+        if not host:
+            raise ValueError("Vobot Mini Dock IP address is required")
+        payload = {
+            "on": bool(power),
+            "r": int(r),
+            "g": int(g),
+            "b": int(b),
+            "bri": max(0, min(100, int(round(brightness * 100)))),
+        }
+        self._sock.sendto(json.dumps(payload).encode("utf-8"), (host, port))
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
 def _build_target(cfg: dict[str, Any]) -> AccessoryTarget | None:
     kind = str(cfg.get("type", "")).lower().strip()
     if kind == "wled":
@@ -384,6 +414,8 @@ def _build_target(cfg: dict[str, Any]) -> AccessoryTarget | None:
         return HyperionTarget(cfg)
     if kind in ("philips_hue", "hue", "hue_zone"):
         return PhilipsHueTarget(cfg)
+    if kind in ("vobot", "vobot_mini_dock"):
+        return VobotMiniDockTarget(cfg)
     return None
 
 

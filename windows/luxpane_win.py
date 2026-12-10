@@ -333,6 +333,7 @@ class WinSettingsDialog(QWidget):
         self._acc_type.addItem("Home Assistant / ESPHome MQTT", "homeassistant_mqtt")
         self._acc_type.addItem("WLED", "wled")
         self._acc_type.addItem("HyperHDR / Hyperion / HyperK", "hyperhdr")
+        self._acc_type.addItem("Vobot Mini Dock (UDP :19520)", "vobot_mini_dock")
         af.addRow("Type:", self._acc_type)
         self._acc_name = QLineEdit()
         af.addRow("Name:", self._acc_name)
@@ -508,6 +509,9 @@ class WinSettingsDialog(QWidget):
             item["host"] = host
             item["port"] = 8090
             item["token"] = self._acc_token.text().strip()
+        elif kind == "vobot_mini_dock":
+            item["host"] = host
+            item["port"] = 19520
         self._accessories.append(item)
         self._refresh_lists()
 
