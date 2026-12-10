@@ -19,7 +19,7 @@ Open the **Settings GUI** anytime via:
    - Click **Fetch HA Lights** -- LuxPane queries `/api/states` and populates the **HA Quick Picker** dropdown with every `light.*` entity in your Home Assistant instance (friendly name + entity ID).
    - Pick your lamp, strip, or light group from the dropdown, click **Add Accessory**, then **Save & Apply Settings**.
 
-### Option B: Home Assistant / ESPHome / Zigbee2MQTT (MQTT)
+### Option B: Home Assistant / ESPHome / Zigbee2MQTT (MQTT -- Outbound)
 LuxPane includes a zero-dependency persistent MQTT 3.1.1 keep-alive client (no `paho-mqtt` needed):
 1. Select Type: **Home Assistant / ESPHome MQTT**.
 2. Enter your MQTT broker IP (e.g. `192.168.1.10`), port `1883`, optional username/password, and the light's JSON command topic (e.g., `zigbee2mqtt/DeskLamp/set` or `homeassistant/light/desk_bias/set`).
@@ -27,6 +27,13 @@ LuxPane includes a zero-dependency persistent MQTT 3.1.1 keep-alive client (no `
    ```json
    {"state": "ON", "brightness": 204, "color": {"r": 0, "g": 217, "b": 255}}
    ```
+
+### Option C: Bi-Directional Home Assistant MQTT Discovery (Expose PC as a Native HA Device)
+In **LuxPane Settings -> Home Assistant Two-Way MQTT Discovery**, enable the bridge and enter your MQTT broker IP (plus optional credentials and Node ID). LuxPane publishes retained Home Assistant MQTT Discovery configs (`homeassistant/.../config`) with LWT availability (`luxpane/<node>/availability`) so your PC appears natively in **Settings -> Devices & Services -> MQTT** with:
+- **Desk RGB (`light`):** On/off, RGB color, brightness, and effects (`Solid`, `Spectrum Fade`, `Ambient Mode`).
+- **Keyboard RGB (`light`):** On/off, RGB color, and brightness.
+- **Active Scene (`select`):** Trigger `day`, `night`, `dark`, `focus`, or custom scenes from HA automations or Zigbee buttons.
+- **All Displays & Per-Monitor Brightness (`number`, `0..100%`):** Dim or brighten every connected monitor from Home Assistant.
 
 ---
 
@@ -40,16 +47,17 @@ LuxPane includes a zero-dependency persistent MQTT 3.1.1 keep-alive client (no `
 
 ---
 
-## 3. Vobot Mini Dock (ESP32-S3, 14-LED Ambient Strip)
+## 3. Vobot Mini Dock (ESP32-S3, Two-Way LVGL Screen & 14-LED Strip)
 
 See [vobot_mini_dock/README.md](vobot_mini_dock/README.md) for full details. Quick summary:
 1. On the dock: **Settings -> Miscellaneous -> Experimental Features -> Developer Mode = ON**, then **hard power-cycle** (unplug power until screen is completely black, wait 2 s, plug back in).
 2. Connect the dock's **COMPUTER** USB-C port directly to your PC (avoid chaining behind both a Thunderbolt dock and a monitor hub during upload).
-3. Upload the 934-byte background UDP bridge in ~5 seconds (no Thonny needed):
+3. Upload the two-way LVGL + UDP companion app in ~5 seconds via MicroPython Raw REPL (no Thonny needed):
    ```bash
    python3 vobot_mini_dock/install_to_vobot.py /dev/ttyACM1
    ```
 4. Re-connect the dock anywhere you like, open **LuxPane Settings**, select **Vobot Mini Dock (UDP :19520)**, enter its Wi-Fi IP (e.g. `192.168.68.60`), and click **Add Accessory -> Save & Apply**.
+5. Opening **LuxPaneRGB** on the dock's screen displays your live Scene, RGB swatch, and PC Display Brightness bar. **Rotate the physical knob** to adjust PC display brightness (`+/- 5%`) and **click the knob** to cycle LuxPane Scenes (sent back over UDP `:19521`).
 
 ---
 
@@ -77,7 +85,10 @@ See [vobot_mini_dock/README.md](vobot_mini_dock/README.md) for full details. Qui
 1. On the TV: **Settings -> General -> External Devices -> TV Control Settings** (or **Network -> LG Connect Apps**) -> enable **LG Connect Apps / Network IP Control**.
 2. In **LuxPane Settings**, click **Scan Localhost & LAN** (SSDP discovery) or enter the TV's LAN IP under **Smart TVs**.
 3. Click **Pair TV (Accept on Screen)** and click **Yes / Accept** on the TV prompt with your remote. LuxPane saves the `client-key` locally so you never need to pair again.
-4. Click **Save & Apply** -- your LG TV now appears as an active display brightness slider (`oledLight` + `backlight`) right alongside your desktop monitors!
+4. Click **Save & Apply** -- your LG TV now appears as an active display brightness slider (`oledLight` + `backlight`) with a **Power On/Off toggle icon** (`turnOnScreen`/`turnOffScreen`, keeping HDMI HPD alive) right alongside your desktop monitors!
+5. **LG Service Menu & Power Sync:**
+   - Click **Open LG Service Menu** in **LuxPane Settings -> Smart TVs** to launch the LG InStart Service Menu over SSAP (`com.webos.app.factorywin`, default TV PIN `0413`) without an IR service remote.
+   - Enable **Auto Wake (WoL + SSAP) & Sleep paired Smart TVs** under **OLED Care** to automatically learn your TV's MAC address from ARP and wake/sleep it in sync with PC suspend and screen lock.
 
 ### Samsung Smart TV (Tizen)
 1. Enter your TV's LAN IP (or discover via **Scan Localhost & LAN**), select **Samsung Smart TV (Tizen WebSocket)**, and click **Pair TV** -> accept the prompt on screen.

@@ -1,6 +1,13 @@
-# Vobot Mini Dock Ambient RGB Install Guide for LuxPane
+# Vobot Mini Dock Two-Way Screen Widget & Ambient RGB Guide
 
 Controls the Vobot Mini Dock's built-in 14-LED ambient RGB strip over Wi-Fi (UDP port `19520`) in sync with LuxPane on Linux or Windows — or independently with its own manual color slider, brightness slider, or standalone spectrum fade — while keeping your clock, weather, Home Assistant, or `nvtop` apps on screen.
+
+When you open the **LuxPaneRGB** app on the Vobot Mini Dock's screen, it also acts as a **two-way LVGL 9.1 desk controller**:
+- **Live Telemetry:** Displays the active LuxPane Scene, glowing RGB color swatch (`#RRGGBB` + brightness %), and a live PC Display Brightness progress bar.
+- **Physical Rotary Encoder Knob (`UDP :19521` back to PC):**
+  - **Rotate Knob:** Adjusts all active PC monitor brightnesses (`+/- 5%`) with native desktop Brightness OSD.
+  - **Press Knob (Click):** Cycles LuxPane Scene presets (`Day` -> `Night` -> `Focus` -> `Dark`).
+  - **Press ESC:** Exits cleanly back to your clock/launcher while background RGB UDP sync keeps running.
 
 ## Step 1: Enable Developer Mode on the Vobot Mini Dock
 
@@ -25,7 +32,7 @@ Find the Vobot's ESP32-S3 serial port (`303a:1001`, typically `/dev/ttyACM0` or 
 python3 vobot_mini_dock/install_to_vobot.py /dev/ttyACM1
 ```
 
-The script interrupts MicroPython cleanly with `Ctrl+C`, writes `/apps/LuxPaneRGB/__init__.py` and `/apps/LuxPaneRGB/manifest.yml`, verifies both files on flash, and performs a clean hardware RTS reset so `APP_MGR` loads `LuxPaneRGB[0]: on_boot` without hitting LVGL soft-reboot `MemoryError`.
+The script interrupts MicroPython cleanly with `Ctrl+C`, enters Raw REPL (`Ctrl+A`), streams `/apps/LuxPaneRGB/__init__.py` and `/apps/LuxPaneRGB/manifest.yml` in 512-byte base64 chunks, verifies exact byte count on flash, and performs a clean hardware RTS reset so `APP_MGR` loads `LuxPaneRGB[0]: on_boot` without hitting LVGL soft-reboot `MemoryError`.
 
 ## Step 4: Add to LuxPane
 

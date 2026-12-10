@@ -11,8 +11,12 @@ A streamlined, single-pane KDE Plasma 6 applet combining one-click Scene Presets
 - **Independent QMK Keyboard & Network Accessories Sections:**
   - Independent power switch, color sync toggle, independent color/brightness sliders, standalone QMK hardware effect selector, and EEPROM save button.
   - Dynamic **WLED / Home Assistant** accessory rows (power, sync, debounced brightness) populated from `~/.config/luxpane/accessories.json`.
-- **Active Display Brightness & Screen Lock Auto-Off:**
-  - Appends a dedicated **Screen Brightness** slider for each active external display discovered via `ddcutil`, LG USB HID-I2C, Gigabyte USB, or KDE `org.kde.ScreenBrightness`.
+- **Panel Icon Gestures:**
+  - **Left-click:** Opens/closes the single-pane control popup.
+  - **Middle-click:** Toggles Display RGB power on/off.
+  - **Mouse wheel or two-finger trackpad scroll over the icon:** Adjusts all active display brightnesses together with KDE's native Brightness OSD (`WheelHandler` with `PointerDevice.Mouse | PointerDevice.TouchPad`, Natural Scrolling `wheel.inverted` normalization, and fractional delta accumulation).
+- **Active Display Brightness, Power & Screen Lock Auto-Off:**
+  - Appends a dedicated **Screen Brightness** slider and **Power On/Off toggle icon** (`VCP 0xD6` Standby/Wake or LG webOS `turnOffScreen`/`turnOnScreen`) for each active display discovered via `ddcutil`, LG USB HID-I2C, Gigabyte USB, KDE `org.kde.ScreenBrightness`, or Smart TVs.
   - Toggleable **Auto-Off LEDs on Screen Lock** with automatic unlock recovery.
 
 ## Installation & Upgrade
@@ -43,4 +47,9 @@ The widget talks to `com.local.LGUltraGearRGB` at `/com/local/LGUltraGearRGB` (`
 - `GetAccessoriesJson() -> s` / `ReloadAccessories() -> s`
 - `SetAccessoryPower(s id, b on) -> s` / `SetAccessorySync(s id, b sync) -> s` / `SetAccessoryBrightness(s id, d bri) -> s`
 - `GetAllMonitorsJson(b force_refresh) -> s`
-- `SetMonitorProperty(s monitor_id, s prop, i val) -> s`
+- `SetMonitorProperty(s monitor_id, s prop, i val) -> s` (`brightness`, `power`)
+- `AdjustAllMonitorsBrightness(i delta_pct, b show_osd) -> s` / `SetAllMonitorsBrightness(i pct, b show_osd) -> s`
+- `GetConfigJson() -> s` / `SaveConfigJson(s json) -> s` / `DiscoverLanDevicesJson() -> s`
+- `PairTV(s kind, s ip) -> s` / `OpenLGServiceMenu(s ip, s ir_key) -> s`
+- `PairHueBridge(s ip) -> s` / `GetHueZonesJson(s ip) -> s` / `GetHomeAssistantLightsJson(s url, s token) -> s`
+- `NotifyActiveWindow(s app_class, s title, b is_fullscreen)` (event-driven KWin Auto-Profiles hook)

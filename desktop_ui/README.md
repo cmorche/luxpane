@@ -8,7 +8,9 @@
 2. **System Tray Mode (`--tray`):**
    - Ideal for **XFCE**, **Cinnamon**, **MATE**, **COSMIC**, **Budgie**, **LXQt**, **i3**, and Waybar's `tray` module.
    - Renders a live dynamic StatusNotifier / XEmbed tray icon colored to match the active RGB state.
-   - Left-click toggles the single-pane control window; middle-click toggles RGB power; right-click opens a quick action menu.
+   - Left-click toggles the single-pane control window (with per-monitor brightness sliders and **Power On/Off toggle icons**); middle-click toggles RGB power; mouse wheel / trackpad scroll adjusts all display brightnesses with OSD; right-click opens a quick action menu.
+3. **Settings GUI (`luxpane_config_ui.py` / `luxpane-settings`):**
+   - Dedicated configuration window for Keyboard Target (External / Internal Lid-Aware / Both), Solar & Custom Brightness Schedules, LAN Auto-Discovery, 1-click **Fetch HA Lights** picker, Philips Hue Bridge & Zones, Vobot Mini Dock, Smart TV pairing & **Open LG Service Menu**, Per-App/Fullscreen/HDR Auto-Profiles, OLED Idle Dimmer & TV Wake/Sleep Sync, and Home Assistant Two-Way MQTT Discovery.
 
 ## Running or Auto-Starting Tray Mode
 
