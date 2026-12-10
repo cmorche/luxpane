@@ -1,10 +1,4 @@
 /* Interactive single-pane widget emulator + live desk hardware preview */
-html:has(#lg-rgb-demo),
-body:has(#lg-rgb-demo),
-.article-card:has(#lg-rgb-demo) {
-  overflow-x: clip;
-}
-
 .rgb-demo-wrap {
   display: grid;
   grid-template-columns: minmax(280px, 360px) minmax(240px, 1fr);
@@ -21,12 +15,9 @@ body:has(#lg-rgb-demo),
 
   .rgb-stage {
     order: -1;
-    position: sticky;
-    top: 8px;
-    z-index: 25;
+    position: static;
     padding: 10px 12px;
     gap: 8px;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.72);
   }
 
   .rgb-stage .rgb-monitor-rear {
