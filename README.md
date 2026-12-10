@@ -139,6 +139,19 @@ python3 luxpane_cli.py lock-auto-off on
 python3 accessories.py init-config
 ```
 
+## Acknowledgments & Inspiration
+
+LuxPane's clean-room drivers, desktop UX, and local protocol integrations were informed and inspired by the following open-source projects, documentation, and specifications:
+
+- **[OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB)** -- LG UltraGear USB HID (`043e:9a8a` / `9a57`) protocol research, CRC-8 framing reference, and the OpenRGB TCP SDK v3 specification for PC hardware RGB (RAM, GPU, fans, mice, microphones).
+- **[Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray)** -- Inspiration for the single-pane Windows taskbar flyout UX, tray scroll-wheel brightness control, and per-display sliders.
+- **[ddcutil](https://github.com/rockowitz/ddcutil)** -- Linux VESA MCCS DDC/CI brightness and `VCP 0xD6` display power control.
+- **[QMK Firmware](https://github.com/qmk/qmk_firmware), [VIA](https://www.caniusevia.com/), [Vial](https://github.com/vial-kb/vial-qmk) & [SignalRGB](https://signalrgb.com/)** -- Raw HID (`0xFF60`/`0x61`) keyboard lighting protocols and plugin documentation.
+- **[bscpylgtv](https://github.com/chros73/bscpylgtv) & [ColorControl](https://github.com/Maassoft/ColorControl)** -- LG webOS SSAP picture brightness, `turnOffScreen`/`turnOnScreen`, and `com.webos.app.factorywin` Service Menu trigger documentation.
+- **[Vobot Mini Dock SDK](https://doc.myvobot.com/)** -- Official MicroPython `peripherals.ambient_light` and LVGL 9.1 rotary encoder key-event documentation.
+- **[WLED](https://kno.wled.ge/), [HyperHDR](https://github.com/awawa-dev/HyperHDR) / [Hyperion.NG](https://github.com/hyperion-project/hyperion.ng), [Philips Hue CLIP v2](https://developers.meethue.com/) & [Home Assistant MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/)** -- Local JSON HTTP, JSON-RPC, CLIP v2, and MQTT Discovery specifications.
+- **KDE Plasma 6 (`PowerDevil` / `KWin` / `ScreenBrightness`), GNOME Shell, Waybar, Wayland `ext-idle-notify-v1` & XDG Desktop Portal** -- Native Linux desktop brightness, OSD, touchpad `WheelHandler`, `ScreenCast`, and idle notification protocols.
+
 ## License
 
 MIT License. See `LICENSE`.
