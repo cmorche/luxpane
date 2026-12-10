@@ -48,6 +48,7 @@ class LuxPaneConfigWindow(QWidget):
     pair_done = pyqtSignal(str)
     hue_zones_done = pyqtSignal(object)
     ha_lights_done = pyqtSignal(object)
+    openrgb_done = pyqtSignal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -66,6 +67,7 @@ class LuxPaneConfigWindow(QWidget):
         self.pair_done.connect(self._on_pair_done)
         self.hue_zones_done.connect(self._on_hue_zones_done)
         self.ha_lights_done.connect(self._on_ha_lights_done)
+        self.openrgb_done.connect(self._on_openrgb_done)
         self.load_config()
 
     def _iface(self) -> dbus.Interface:
@@ -482,6 +484,65 @@ class LuxPaneConfigWindow(QWidget):
         hbf.addRow("Bridge Status:", self._hab_status)
         layout.addWidget(grp_hab)
 
+        # ---- 9. PC Hardware & Peripherals RGB (RAM, GPU, Fans, Mice, Microphones) ----
+        grp_pc = QGroupBox("PC Hardware && Peripherals RGB (RAM, GPU, Fans, Mice, Microphones)")
+        pcv = QVBoxLayout(grp_pc)
+        pcf = QFormLayout()
+        self._pc_en = QCheckBox("Enable PC Hardware && Peripherals RGB Sync (via OpenRGB SDK Server)")
+        pcf.addRow("", self._pc_en)
+
+        pc_srv_row = QHBoxLayout()
+        self._pc_host = QLineEdit("127.0.0.1")
+        self._pc_host.setPlaceholderText("127.0.0.1")
+        self._pc_port = QSpinBox()
+        self._pc_port.setRange(1, 65535)
+        self._pc_port.setValue(6742)
+        self._pc_bri = QSpinBox()
+        self._pc_bri.setRange(5, 100)
+        self._pc_bri.setValue(85)
+        self._pc_bri.setSuffix("%")
+        scan_orgb_btn = QPushButton("Scan OpenRGB Devices")
+        scan_orgb_btn.clicked.connect(self._scan_openrgb)
+        pc_srv_row.addWidget(self._pc_host, 1)
+        pc_srv_row.addWidget(QLabel("Port:"))
+        pc_srv_row.addWidget(self._pc_port)
+        pc_srv_row.addWidget(QLabel("Bri:"))
+        pc_srv_row.addWidget(self._pc_bri)
+        pc_srv_row.addWidget(scan_orgb_btn)
+        pcf.addRow("OpenRGB SDK:", pc_srv_row)
+        pcv.addLayout(pcf)
+
+        cat_row1 = QHBoxLayout()
+        self._pc_cat_ram = QCheckBox("RAM (DRAM)")
+        self._pc_cat_gpu = QCheckBox("GPU")
+        self._pc_cat_fans = QCheckBox("Fans / Coolers / Mobo / Case")
+        cat_row1.addWidget(self._pc_cat_ram)
+        cat_row1.addWidget(self._pc_cat_gpu)
+        cat_row1.addWidget(self._pc_cat_fans)
+        cat_row1.addStretch(1)
+        pcv.addLayout(cat_row1)
+
+        cat_row2 = QHBoxLayout()
+        self._pc_cat_mice = QCheckBox("Mice && Mousemats")
+        self._pc_cat_audio = QCheckBox("Microphones / Headsets / Speakers")
+        self._pc_cat_kbd = QCheckBox("Keyboards")
+        self._pc_cat_other = QCheckBox("Other")
+        cat_row2.addWidget(self._pc_cat_mice)
+        cat_row2.addWidget(self._pc_cat_audio)
+        cat_row2.addWidget(self._pc_cat_kbd)
+        cat_row2.addWidget(self._pc_cat_other)
+        cat_row2.addStretch(1)
+        pcv.addLayout(cat_row2)
+
+        self._pc_dev_list = QListWidget()
+        self._pc_dev_list.setMaximumHeight(82)
+        pcv.addWidget(self._pc_dev_list)
+
+        self._pc_status = QLabel("Start OpenRGB with SDK Server enabled (port 6742) and click Scan OpenRGB Devices")
+        self._pc_status.setProperty("muted", True)
+        pcv.addWidget(self._pc_status)
+        layout.addWidget(grp_pc)
+
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
 
@@ -617,6 +678,28 @@ class LuxPaneConfigWindow(QWidget):
                 self._hab_status.setText(f"Offline: {err_s}")
         else:
             self._hab_status.setText("Disabled")
+
+        pc = cfg.get("pc_rgb") or {}
+        self._pc_en.setChecked(bool(pc.get("enabled", False)))
+        self._pc_host.setText(str(pc.get("host", "127.0.0.1")))
+        self._pc_port.setValue(int(pc.get("port", 6742)))
+        self._pc_bri.setValue(int(round(float(pc.get("brightness", 0.85)) * 100)))
+        cats = pc.get("categories") or {}
+        self._pc_cat_ram.setChecked(bool(cats.get("ram", True)))
+        self._pc_cat_gpu.setChecked(bool(cats.get("gpu", True)))
+        self._pc_cat_fans.setChecked(bool(cats.get("fans_case", True)))
+        self._pc_cat_mice.setChecked(bool(cats.get("mice", True)))
+        self._pc_cat_audio.setChecked(bool(cats.get("audio_mic", True)))
+        self._pc_cat_kbd.setChecked(bool(cats.get("keyboards", False)))
+        self._pc_cat_other.setChecked(bool(cats.get("other", True)))
+        self._pc_dev_list.clear()
+        for d in cfg.get("pc_rgb_devices") or []:
+            self._pc_dev_list.addItem(f"[{d.get('type_label', 'Device')}] {d.get('name')} ({d.get('leds', 0)} LEDs)")
+        if pc.get("enabled"):
+            if cfg.get("pc_rgb_connected"):
+                self._pc_status.setText(f"Connected to OpenRGB SDK ({len(cfg.get('pc_rgb_devices') or [])} device(s))")
+            else:
+                self._pc_status.setText(f"OpenRGB SDK offline: {cfg.get('pc_rgb_error') or 'Not connected'}")
 
         self._refresh_lists()
         self._status_lbl.setText("Loaded settings from luxpane.service")
@@ -901,6 +984,30 @@ class LuxPaneConfigWindow(QWidget):
         self._refresh_lists()
         self._status_lbl.setText(f"Added Hue Zone '{z['name']}' (click Save & Apply)")
 
+    def _scan_openrgb(self) -> None:
+        host = self._pc_host.text().strip() or "127.0.0.1"
+        port = int(self._pc_port.value())
+        self._pc_status.setText(f"Scanning OpenRGB SDK at {host}:{port}...")
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                res = json.loads(str(iface.ProbeOpenRGBJson(host, port)))
+            except Exception as exc:
+                res = {"ok": False, "devices": [], "message": str(exc)}
+            self.openrgb_done.emit(res)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_openrgb_done(self, data: object) -> None:
+        if not isinstance(data, dict):
+            return
+        self._pc_dev_list.clear()
+        for d in data.get("devices") or []:
+            self._pc_dev_list.addItem(f"[{d.get('type_label', 'Device')}] {d.get('name')} ({d.get('leds', 0)} LEDs)")
+        self._pc_status.setText(str(data.get("message", "")))
+
     def save_config(self) -> None:
         payload = {
             "kbd_target": str(self._kbd_target.currentData()),
@@ -945,6 +1052,21 @@ class LuxPaneConfigWindow(QWidget):
                 "username": self._hab_user.text().strip(),
                 "password": self._hab_pass.text(),
                 "node_id": self._hab_node.text().strip(),
+            },
+            "pc_rgb": {
+                "enabled": self._pc_en.isChecked(),
+                "host": self._pc_host.text().strip() or "127.0.0.1",
+                "port": int(self._pc_port.value()),
+                "brightness": round(self._pc_bri.value() / 100.0, 2),
+                "categories": {
+                    "ram": self._pc_cat_ram.isChecked(),
+                    "gpu": self._pc_cat_gpu.isChecked(),
+                    "fans_case": self._pc_cat_fans.isChecked(),
+                    "mice": self._pc_cat_mice.isChecked(),
+                    "audio_mic": self._pc_cat_audio.isChecked(),
+                    "keyboards": self._pc_cat_kbd.isChecked(),
+                    "other": self._pc_cat_other.isChecked(),
+                },
             },
         }
         try:

@@ -100,3 +100,13 @@ See [vobot_mini_dock/README.md](vobot_mini_dock/README.md) for full details. Qui
 
 - **External QMK Keyboards:** Plug in any VIA v11/v12, VialRGB, or QMK SignalRGB keyboard (e.g., Keychron K/Q/V Pro). On Linux, install `udev/70-monitor-rgb.rules` for non-root `/dev/hidraw*` access and sleep/resume recovery (`ATTR{power/persist}="0"`).
 - **Internal Laptop Keyboard:** In **LuxPane Settings** (or the Plasma 6 widget Target dropdown), choose **External QMK**, **Internal Laptop Keyboard (Lid Open Only)**, or **Both**. Internal backlight changes are strictly skipped whenever the laptop lid is closed.
+
+---
+
+## 8. PC Hardware & Peripherals RGB (RAM, GPU, Fans, Mice, Microphones)
+
+LuxPane includes a zero-dependency **OpenRGB TCP SDK v3** client (`openrgb_sdk.py`) that syncs internal PC hardware and USB peripherals on both Linux and Windows:
+1. Install [OpenRGB](https://openrgb.org/) and start its **SDK Server** (GUI -> **SDK Server** tab -> **Start Server**, or run `openrgb --startminimized --server`, default port `6742`).
+2. Open **LuxPane Settings -> PC Hardware & Peripherals RGB (RAM, GPU, Fans, Mice, Microphones)**.
+3. Click **Scan OpenRGB Devices** to verify detected RAM sticks, GPUs, motherboard/case/cooler ARGB fans, mice/mousemats, microphones, headsets, and speakers.
+4. Check **Enable PC Hardware & Peripherals RGB Sync**, choose which hardware categories you want LuxPane to control, adjust the independent brightness scale, and click **Save & Apply Settings**. All enabled categories automatically follow Display RGB, Scenes, Spectrum Fade, Ambient Mode, Lock Auto-Off, and OLED Idle!

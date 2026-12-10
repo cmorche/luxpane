@@ -40,6 +40,7 @@ import laptop_kbd
 import lg_rgb
 import monitor_control
 import oled_care
+import openrgb_sdk
 import philips_hue
 import qmk_srgb
 import schedule_solar
@@ -190,12 +191,14 @@ class LGRGBService(dbus.service.Object):
         )
         self._oled_care = oled_care.OledCareManager(on_idle_changed=self._on_oled_idle_changed)
         self._ha_bridge = ha_mqtt_bridge.HomeAssistantMqttBridge(on_command=self._on_ha_bridge_command_threadsafe)
+        self._pc_rgb = openrgb_sdk.OpenRGBHardwareSync()
 
         self._load_state()
         self._apply_all_initial()
         self._auto_profiles.configure(self._auto_profiles.config, self._session_bus)
         self._oled_care.configure(self._oled_care.config, dispatch_main=GLib.idle_add)
         self._ha_bridge.configure(self._ha_bridge.config)
+        self._pc_rgb.configure(self._pc_rgb.config)
         self._accessories.start_vobot_reverse_listener(self._on_vobot_command_threadsafe)
         self._subscribe_sleep_signals()
         self._subscribe_lock_signals(bus_name.get_bus())
@@ -253,6 +256,8 @@ class LGRGBService(dbus.service.Object):
                 self._oled_care.config = oled_care.merge_oled_care_config(data["oled_care"])
             if isinstance(data.get("ha_bridge"), dict):
                 self._ha_bridge.config = ha_mqtt_bridge.merge_ha_bridge_config(data["ha_bridge"])
+            if isinstance(data.get("pc_rgb"), dict):
+                self._pc_rgb.config = openrgb_sdk.merge_pc_rgb_config(data["pc_rgb"])
         except Exception:
             pass
 
@@ -291,6 +296,7 @@ class LGRGBService(dbus.service.Object):
                 "auto_profiles": self._auto_profiles.config,
                 "oled_care": self._oled_care.config,
                 "ha_bridge": self._ha_bridge.config,
+                "pc_rgb": self._pc_rgb.config,
             }
             tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             os.replace(tmp_path, STATE_FILE)
@@ -367,6 +373,7 @@ class LGRGBService(dbus.service.Object):
             except Exception:
                 pass
             self._accessories.suspend_all()
+            self._pc_rgb.sync_rgb(False, 0, 0, 0)
         else:
             # Unlock: restore all lights cleanly
             if self.power:
@@ -382,6 +389,7 @@ class LGRGBService(dbus.service.Object):
                 self._apply_keyboard_state(force=True)
             rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
             self._accessories.restore_all(self.power, rgb)
+            self._pc_rgb.sync_rgb(self.power, *rgb)
 
     def _on_ambient_state(self, active: bool, error: str) -> bool:
         self.ambient = bool(active)
@@ -399,6 +407,7 @@ class LGRGBService(dbus.service.Object):
             rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
             self.hex_color = f"{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
             self._accessories.sync_all_rgb(False, *rgb)
+            self._pc_rgb.sync_rgb(False, *rgb)
         if self.sync_keyboard and self.kbd_power:
             self._apply_keyboard_state(force=False)
         return False
@@ -632,6 +641,7 @@ class LGRGBService(dbus.service.Object):
                 self._last_tx_time = now
                 self._last_rgb_tuple = rgb
         self._accessories.sync_all_rgb(self.power, *rgb)
+        self._pc_rgb.sync_rgb(self.power, *rgb)
 
     def _apply_keyboard_state(self, force: bool = False) -> None:
         """Apply current independent or synced lighting state to external QMK and/or internal laptop keyboard."""
@@ -716,6 +726,7 @@ class LGRGBService(dbus.service.Object):
             if self.sync_keyboard and self.kbd_power:
                 self._apply_keyboard_state(force=False)
             self._accessories.sync_all_rgb(self.power, *rgb)
+        self._pc_rgb.sync_rgb(self.power, *rgb)
         return True
 
     def _combined_error(self) -> str:
@@ -741,6 +752,7 @@ class LGRGBService(dbus.service.Object):
             self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["off"])
             rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
             self._accessories.sync_all_rgb(False, *rgb)
+            self._pc_rgb.sync_rgb(False, *rgb)
         else:
             self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["on"])
             self._mode_active = False
@@ -1205,6 +1217,7 @@ class LGRGBService(dbus.service.Object):
             self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["off"])
             rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
             self._accessories.sync_all_rgb(False, *rgb)
+            self._pc_rgb.sync_rgb(False, *rgb)
 
         self._kbd_solid_active = False
         self._apply_keyboard_state(force=True)
@@ -1358,6 +1371,10 @@ class LGRGBService(dbus.service.Object):
                 "ha_bridge": self._ha_bridge.config,
                 "ha_bridge_connected": self._ha_bridge.connected,
                 "ha_bridge_error": self._ha_bridge.last_error,
+                "pc_rgb": self._pc_rgb.config,
+                "pc_rgb_connected": self._pc_rgb.connected,
+                "pc_rgb_devices": self._pc_rgb.list_devices(),
+                "pc_rgb_error": self._pc_rgb.last_error,
             }
         )
 
@@ -1402,6 +1419,11 @@ class LGRGBService(dbus.service.Object):
             if isinstance(cfg.get("ha_bridge"), dict):
                 self._ha_bridge.configure(cfg["ha_bridge"])
 
+            if isinstance(cfg.get("pc_rgb"), dict):
+                self._pc_rgb.configure(cfg["pc_rgb"])
+                rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
+                self._pc_rgb.sync_rgb(self.power, *rgb)
+
             self._apply_keyboard_state(force=True)
             self._schedule_save_state()
             if self.schedule.get("enabled", False):
@@ -1413,6 +1435,11 @@ class LGRGBService(dbus.service.Object):
     @dbus.service.method(IFACE_NAME, in_signature="ssb", out_signature="")
     def NotifyActiveWindow(self, app_class: str, title: str, is_fullscreen: bool) -> None:
         self._auto_profiles.update_window(str(app_class), str(title), bool(is_fullscreen))
+
+    @dbus.service.method(IFACE_NAME, in_signature="si", out_signature="s")
+    def ProbeOpenRGBJson(self, host: str, port: int) -> str:
+        ok, devs, msg = openrgb_sdk.probe_openrgb_devices(str(host), int(port))
+        return json.dumps({"ok": ok, "devices": devs, "message": msg})
 
     # ------------------------------------------------------------------
     # Auto-Profiles (#1), Vobot Two-Way (#2), OLED Care (#4), HA MQTT (#6)

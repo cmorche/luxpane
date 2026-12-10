@@ -2,7 +2,7 @@
 ; Builds a per-user/admin installer for Windows 10 / Windows 11 (x64)
 
 #define MyAppName "LuxPane"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "16bit.io"
 #define MyAppURL "https://16bit.io/luxpane"
 #define MyAppExeName "LuxPane.exe"

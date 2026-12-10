@@ -23,6 +23,7 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
 - **Two-Way Vobot Mini Dock Screen Widget (`vobot_mini_dock/`):** Live LVGL 9.1 status card on the Vobot's display + physical rotary encoder control (rotate knob to adjust PC display brightness, click to cycle LuxPane scenes over UDP `:19520`/`:19521`).
 - **OLED Care & Smart TV Power Sync (`oled_care.py`):** Pure-Python Wayland `ext_idle_notifier_v1` (respecting video playback idle inhibitors) + Windows `GetLastInputInfo` OLED idle dimmer/panel blackout, plus automatic Wake-on-LAN & SSAP wake/sleep sync with PC suspend/lock.
 - **Home Assistant Two-Way MQTT Discovery (`ha_mqtt_bridge.py`):** Exposes your PC's monitors, Desk RGB, Keyboard RGB, and Scenes as native Home Assistant `light`, `select`, and `number` entities with LWT availability.
+- **PC Hardware & Peripherals RGB (`openrgb_sdk.py`):** Zero-dependency OpenRGB SDK v3 client in Settings with per-category toggles for **RAM**, **GPU**, **Fans / Coolers / Motherboard / Case**, **Mice & Mousemats**, **Microphones / Headsets / Speakers**, and other peripherals.
 
 ## Supported Hardware & Protocols
 

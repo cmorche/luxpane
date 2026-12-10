@@ -56,6 +56,7 @@ import ha_mqtt_bridge  # noqa: E402
 import lg_rgb  # noqa: E402
 import luxpane_paths  # noqa: E402
 import oled_care  # noqa: E402
+import openrgb_sdk  # noqa: E402
 import philips_hue  # noqa: E402
 import schedule_solar  # noqa: E402
 import tv_control  # noqa: E402
@@ -347,6 +348,7 @@ class WinSettingsDialog(QWidget):
     status_sig = pyqtSignal(str)
     hue_zones_sig = pyqtSignal(object)
     ha_lights_sig = pyqtSignal(object)
+    openrgb_sig = pyqtSignal(object)
 
     def __init__(self, engine: "LuxPaneWinEngine", on_saved) -> None:
         super().__init__()
@@ -364,6 +366,7 @@ class WinSettingsDialog(QWidget):
         self.status_sig.connect(self._status_lbl.setText)
         self.hue_zones_sig.connect(self._on_hue_zones)
         self.ha_lights_sig.connect(self._on_ha_lights)
+        self.openrgb_sig.connect(self._on_openrgb_scan)
         self._load_fields()
 
     def _apply_style(self) -> None:
@@ -603,6 +606,54 @@ class WinSettingsDialog(QWidget):
         hbf.addRow("MQTT Password:", self._hb_pass)
         layout.addWidget(grp_hb)
 
+        # PC Hardware & Peripherals RGB (RAM, GPU, Fans, Mice, Microphones via OpenRGB SDK)
+        grp_pc = QGroupBox("PC Hardware && Peripherals RGB (RAM, GPU, Fans, Mice, Microphones)")
+        pcv = QVBoxLayout(grp_pc)
+        pcf = QFormLayout()
+        self._pc_en = QCheckBox("Enable PC Hardware && Peripherals RGB Sync (OpenRGB SDK Server)")
+        pcf.addRow("", self._pc_en)
+        pc_r = QHBoxLayout()
+        self._pc_host = QLineEdit("127.0.0.1")
+        self._pc_port = QSpinBox()
+        self._pc_port.setRange(1, 65535)
+        self._pc_port.setValue(6742)
+        self._pc_bri = QSpinBox()
+        self._pc_bri.setRange(5, 100)
+        self._pc_bri.setValue(85)
+        self._pc_bri.setSuffix("%")
+        pc_scan = QPushButton("Scan OpenRGB Devices")
+        pc_scan.clicked.connect(self._scan_openrgb)
+        pc_r.addWidget(self._pc_host, 1)
+        pc_r.addWidget(self._pc_port)
+        pc_r.addWidget(self._pc_bri)
+        pc_r.addWidget(pc_scan)
+        pcf.addRow("OpenRGB SDK:", pc_r)
+        pcv.addLayout(pcf)
+        c1 = QHBoxLayout()
+        self._pc_ram = QCheckBox("RAM")
+        self._pc_gpu = QCheckBox("GPU")
+        self._pc_fans = QCheckBox("Fans / Coolers / Mobo / Case")
+        c1.addWidget(self._pc_ram)
+        c1.addWidget(self._pc_gpu)
+        c1.addWidget(self._pc_fans)
+        c1.addStretch(1)
+        pcv.addLayout(c1)
+        c2 = QHBoxLayout()
+        self._pc_mice = QCheckBox("Mice && Mats")
+        self._pc_audio = QCheckBox("Microphones / Headsets")
+        self._pc_kbd = QCheckBox("Keyboards")
+        self._pc_other = QCheckBox("Other")
+        c2.addWidget(self._pc_mice)
+        c2.addWidget(self._pc_audio)
+        c2.addWidget(self._pc_kbd)
+        c2.addWidget(self._pc_other)
+        c2.addStretch(1)
+        pcv.addLayout(c2)
+        self._pc_list = QListWidget()
+        self._pc_list.setMaximumHeight(72)
+        pcv.addWidget(self._pc_list)
+        layout.addWidget(grp_pc)
+
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
 
@@ -647,6 +698,19 @@ class WinSettingsDialog(QWidget):
         self._hb_host.setText(str(hb.get("host", "")))
         self._hb_user.setText(str(hb.get("username", "")))
         self._hb_pass.setText(str(hb.get("password", "")))
+        pc = self._engine.pc_rgb_cfg
+        self._pc_en.setChecked(bool(pc.get("enabled", False)))
+        self._pc_host.setText(str(pc.get("host", "127.0.0.1")))
+        self._pc_port.setValue(int(pc.get("port", 6742)))
+        self._pc_bri.setValue(int(round(float(pc.get("brightness", 0.85)) * 100)))
+        cats = pc.get("categories") or {}
+        self._pc_ram.setChecked(bool(cats.get("ram", True)))
+        self._pc_gpu.setChecked(bool(cats.get("gpu", True)))
+        self._pc_fans.setChecked(bool(cats.get("fans_case", True)))
+        self._pc_mice.setChecked(bool(cats.get("mice", True)))
+        self._pc_audio.setChecked(bool(cats.get("audio_mic", True)))
+        self._pc_kbd.setChecked(bool(cats.get("keyboards", False)))
+        self._pc_other.setChecked(bool(cats.get("other", True)))
         self._refresh_lists()
 
     def _refresh_lists(self) -> None:
@@ -838,6 +902,24 @@ class WinSettingsDialog(QWidget):
             self._tvs.pop(row)
             self._refresh_lists()
 
+    def _scan_openrgb(self) -> None:
+        host = self._pc_host.text().strip() or "127.0.0.1"
+        port = int(self._pc_port.value())
+        self._status_lbl.setText(f"Scanning OpenRGB SDK at {host}:{port}...")
+        threading.Thread(
+            target=lambda: self.openrgb_sig.emit(openrgb_sdk.probe_openrgb_devices(host, port)),
+            daemon=True,
+        ).start()
+
+    def _on_openrgb_scan(self, data: object) -> None:
+        if not isinstance(data, tuple) or len(data) != 3:
+            return
+        _ok, devs, msg = data
+        self._pc_list.clear()
+        for d in devs:
+            self._pc_list.addItem(f"[{d.get('type_label', 'Device')}] {d.get('name')} ({d.get('leds', 0)} LEDs)")
+        self._status_lbl.setText(str(msg))
+
     def _save(self) -> None:
         self._engine.schedule.update(
             {
@@ -878,6 +960,23 @@ class WinSettingsDialog(QWidget):
                 "password": self._hb_pass.text(),
             }
         )
+        self._engine.pc_rgb_cfg.update(
+            {
+                "enabled": self._pc_en.isChecked(),
+                "host": self._pc_host.text().strip() or "127.0.0.1",
+                "port": int(self._pc_port.value()),
+                "brightness": round(self._pc_bri.value() / 100.0, 2),
+                "categories": {
+                    "ram": self._pc_ram.isChecked(),
+                    "gpu": self._pc_gpu.isChecked(),
+                    "fans_case": self._pc_fans.isChecked(),
+                    "mice": self._pc_mice.isChecked(),
+                    "audio_mic": self._pc_audio.isChecked(),
+                    "keyboards": self._pc_kbd.isChecked(),
+                    "other": self._pc_other.isChecked(),
+                },
+            }
+        )
         self._engine.apply_automation_configs()
         self._engine.accessories.reload()
         self._engine.save_state()
@@ -907,10 +1006,12 @@ class LuxPaneWinEngine:
         self.auto_profiles_cfg = auto_profiles.merge_auto_profiles_config(None)
         self.oled_care_cfg = oled_care.merge_oled_care_config(None)
         self.ha_bridge_cfg = ha_mqtt_bridge.merge_ha_bridge_config(None)
+        self.pc_rgb_cfg = openrgb_sdk.merge_pc_rgb_config(None)
 
         self.lg = win_hid.WinLGRGBDevice()
         self.kbd = win_hid.WinQMKKeyboard()
         self.accessories = accessories.AccessoryManager()
+        self.pc_rgb = openrgb_sdk.OpenRGBHardwareSync()
         self.displays: list[dict[str, Any]] = []
         self._mode_active = False
         self._kbd_solid = False
@@ -927,6 +1028,7 @@ class LuxPaneWinEngine:
             self._oled_care_mgr.configure(self.oled_care_cfg)
         if self._ha_bridge is not None:
             self._ha_bridge.configure(self.ha_bridge_cfg)
+        self.pc_rgb.configure(self.pc_rgb_cfg)
 
     def _load_state(self) -> None:
         try:
@@ -949,6 +1051,8 @@ class LuxPaneWinEngine:
                     self.oled_care_cfg = oled_care.merge_oled_care_config(d["oled_care"])
                 if isinstance(d.get("ha_bridge"), dict):
                     self.ha_bridge_cfg = ha_mqtt_bridge.merge_ha_bridge_config(d["ha_bridge"])
+                if isinstance(d.get("pc_rgb"), dict):
+                    self.pc_rgb_cfg = openrgb_sdk.merge_pc_rgb_config(d["pc_rgb"])
         except Exception:
             pass
 
@@ -972,6 +1076,7 @@ class LuxPaneWinEngine:
                         "auto_profiles": self.auto_profiles_cfg,
                         "oled_care": self.oled_care_cfg,
                         "ha_bridge": self.ha_bridge_cfg,
+                        "pc_rgb": self.pc_rgb_cfg,
                     },
                     indent=2,
                 ),
@@ -996,6 +1101,7 @@ class LuxPaneWinEngine:
             self.lg.send_cmd(lg_rgb.CONTROL_COMMANDS["off"])
 
         self.accessories.sync_all_rgb(lg_on, *rgb)
+        self.pc_rgb.sync_rgb(lg_on, *rgb)
 
         kbd_on = self.kbd_power and not blackout
         if kbd_on:
