@@ -12,9 +12,9 @@ Protocol (UDP port 19520, UTF-8 JSON):
   {"on": false, "release": true}
 """
 
+import asyncio
 import json
 import socket
-import uasyncio as asyncio
 
 try:
     import peripherals
@@ -163,3 +163,7 @@ async def on_stop():
     global _lbl_status, _swatch_obj
     _lbl_status = None
     _swatch_obj = None
+
+
+async def on_running_foreground():
+    pass

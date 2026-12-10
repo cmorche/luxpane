@@ -1,4 +1,17 @@
-name: LuxPane RGB
-version: 1.0.0
-author: 16bit.io
-description: Background UDP ambient RGB bridge for LuxPane (port 19520).
+application:
+  name: LuxPaneRGB
+  version: 1.0.0
+  description: Background UDP ambient RGB bridge for LuxPane (port 19520).
+  author: 16bit.io
+
+attributes:
+  enable_auto_carousel: false
+
+system_requirements:
+  minimum_version: 1.1.3
+  compatible_devices:
+    - MiniDock
+
+files:
+  include:
+    - __init__.py

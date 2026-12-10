@@ -149,6 +149,9 @@ class AccessoryTarget:
         self.sync = bool(cfg.get("sync", True))
         self.power = bool(cfg.get("power", True))
         self.brightness = max(0.0, min(1.0, float(cfg.get("brightness", 0.8))))
+        self.hue = float(cfg.get("hue", 190.0)) % 360.0
+        self.saturation = max(0.0, min(1.0, float(cfg.get("saturation", 1.0))))
+        self.fading = bool(cfg.get("fading", False))
         self.min_interval = max(0.04, float(cfg.get("min_interval_ms", 100)) / 1000.0)
         self.last_error = ""
         self.last_sent_ts = 0.0
@@ -167,6 +170,9 @@ class AccessoryTarget:
             "sync": self.sync,
             "power": self.power,
             "brightness": round(self.brightness, 3),
+            "hue": round(self.hue, 1),
+            "saturation": round(self.saturation, 3),
+            "fading": self.fading,
             "last_error": self.last_error,
         }
 
@@ -630,6 +636,51 @@ class AccessoryManager:
             self._event.set()
             return True
 
+    def set_accessory_hsv(self, acc_id: str, hue: float, saturation: float, brightness: float, rgb: tuple[int, int, int]) -> bool:
+        """Set manual color for an accessory (automatically disables sync and independent fade)."""
+        with self._lock:
+            t = self._targets.get(acc_id)
+            if t is None:
+                return False
+            t.sync = False
+            t.fading = False
+            t.power = True
+            t.hue = float(hue) % 360.0
+            t.saturation = max(0.0, min(1.0, float(saturation)))
+            t.brightness = max(0.0, min(1.0, float(brightness)))
+            t.last_rgb = rgb
+            self._pending[acc_id] = (True, rgb[0], rgb[1], rgb[2], t.brightness)
+            self._event.set()
+            return True
+
+    def set_accessory_fade(self, acc_id: str, enabled: bool) -> bool:
+        """Toggle independent spectrum fade for an accessory (disables sync when enabled)."""
+        with self._lock:
+            t = self._targets.get(acc_id)
+            if t is None:
+                return False
+            t.fading = bool(enabled)
+            if t.fading:
+                t.sync = False
+                t.power = True
+            return True
+
+    def tick_independent_fades(self, dt_sec: float, hsv_to_rgb_fn) -> bool:
+        """Advance hue for any enabled, unsynced accessory with fading=True. Returns True if any active."""
+        any_active = False
+        with self._lock:
+            for acc_id, t in self._targets.items():
+                if not t.power or t.sync or not t.fading:
+                    continue
+                any_active = True
+                t.hue = (t.hue + (360.0 / 18.0) * dt_sec) % 360.0
+                rgb = hsv_to_rgb_fn(t.hue, t.saturation, 1.0)
+                t.last_rgb = rgb
+                self._pending[acc_id] = (True, rgb[0], rgb[1], rgb[2], t.brightness)
+            if any_active:
+                self._event.set()
+        return any_active
+
     def suspend_all(self) -> None:
         """Temporarily turn off all managed accessories (e.g., on screen lock)."""
         with self._lock:
@@ -703,6 +754,9 @@ class AccessoryManager:
                     "power": t.power,
                     "sync": t.sync,
                     "brightness": round(t.brightness, 3),
+                    "hue": round(t.hue, 1),
+                    "saturation": round(t.saturation, 3),
+                    "fading": t.fading,
                 }
                 for acc_id, t in self._targets.items()
             }
@@ -721,6 +775,12 @@ class AccessoryManager:
                     t.sync = bool(ov["sync"])
                 if "brightness" in ov:
                     t.brightness = max(0.0, min(1.0, float(ov["brightness"])))
+                if "hue" in ov:
+                    t.hue = float(ov["hue"]) % 360.0
+                if "saturation" in ov:
+                    t.saturation = max(0.0, min(1.0, float(ov["saturation"])))
+                if "fading" in ov:
+                    t.fading = bool(ov["fading"])
 
 
 def main() -> int:

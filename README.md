@@ -27,10 +27,11 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
    - **LG USB HID-I2C** (`043e:9a8a` / `9a39` / `9a40`, Usage Page `0xFF00`) -- tunnels full DDC/CI over USB, bypassing DisplayPort MST hub and Thunderbolt dock limitations.
    - **Gigabyte USB Billboard** (`2109:8883`) -- USB control-transfer OSD/KVM driver for M-series panels (with automatic echo validation for pure Billboard `2109:8884` revisions).
    - **KDE `org.kde.ScreenBrightness`**, **GNOME `org.gnome.SettingsDaemon.Power.Screen`**, and **`systemd-logind` / `brightnessctl`** -- seamless Wayland/HDR and internal panel brightness integration across every Linux desktop.
-4. **Philips Hue Zones, WLED, Home Assistant & HyperHDR / Hyperion / HyperK (`philips_hue.py`, `accessories.py`)**
+4. **Philips Hue Zones, Vobot Mini Dock, WLED, Home Assistant & HyperHDR / Hyperion / HyperK (`philips_hue.py`, `accessories.py`, `vobot_mini_dock/`)**
    - Zero-dependency **Philips Hue Bridge** link-button pairing and **CLIP v2 Zone / Room** RGB control (`PUT /clip/v2/resource/grouped_light/<rid>` with Wide RGB D65 CIE `xy` conversion).
+   - **Vobot Mini Dock (ESP32-S3)** 14-LED ambient RGB strip over Wi-Fi UDP (`:19520`) via a lightweight background MicroPython companion app + zero-Thonny CLI uploader (see `vobot_mini_dock/README.md`).
    - Zero-dependency async clients for **WLED** (`POST /json/state`), **Home Assistant REST API** (`/api/services/light/turn_on|turn_off`), **Home Assistant / ESPHome MQTT JSON** lights (persistent stdlib MQTT 3.1.1 keep-alive TCP socket), and **HyperHDR / Hyperion.NG / HyperK** JSON-RPC (`POST /json-rpc` priority 50).
-   - Built-in localhost & LAN auto-discovery (`avahi-browse` + HTTP probe + SSDP + Hue discovery) accessible via the **Settings GUI** (`luxpane-settings`).
+   - Every accessory supports **Sync with Display**, **manual Color (Hue)**, independent **Fade**, and independent **Brightness** directly in the widget, plus built-in localhost & LAN auto-discovery in **Settings** (`luxpane-settings`).
 5. **Internal Laptop Keyboard Backlight (Lid-Aware) (`laptop_kbd.py`)**
    - Choose between **External QMK**, **Internal Laptop Keyboard (lid open only)**, or **Both** via `org.freedesktop.UPower.KbdBacklight` and `LidIsClosed` gating.
 6. **Smart TVs Used as Monitors (`tv_control.py`)**

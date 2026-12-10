@@ -560,18 +560,34 @@ class ControlPanelWindow(QWidget):
             sr = QHBoxLayout()
             schk = QCheckBox("Sync")
             schk.setChecked(sync)
-            schk.toggled.connect(lambda ch, aid=acc_id: (not self._syncing) and self._iface().SetAccessorySync(aid, bool(ch)))
+            fchk = QCheckBox("Fade")
+            fchk.setChecked(bool(acc.get("fading", False)))
+            fchk.setVisible(not sync)
             sl = QSlider(Qt.Orientation.Horizontal)
             sl.setRange(5, 100)
             sl.setValue(bri)
             vl = QLabel(f"{bri}%")
             vl.setProperty("muted", True)
 
+            hue_box = QWidget(card)
+            hbl = QVBoxLayout(hue_box)
+            hbl.setContentsMargins(0, 0, 0, 0)
+            hbl.setSpacing(2)
+            hbl.addWidget(RainbowBar(hue_box))
+            hsl = QSlider(Qt.Orientation.Horizontal)
+            hsl.setRange(0, 359)
+            hsl.setValue(int(round(float(acc.get("hue", 190.0)))) % 360)
+            hbl.addWidget(hsl)
+            hue_box.setVisible(power and not sync and not bool(acc.get("fading", False)))
+
             deb = QTimer(card)
             deb.setSingleShot(True)
             deb.setInterval(70)
+            hdeb = QTimer(card)
+            hdeb.setSingleShot(True)
+            hdeb.setInterval(55)
 
-            def make_acc_handlers(a_id: str, slider: QSlider, lbl: QLabel, timer: QTimer):
+            def make_acc_handlers(a_id: str, slider: QSlider, hslider: QSlider, lbl: QLabel, timer: QTimer, htimer: QTimer, f_chk: QCheckBox, h_box: QWidget, s_chk: QCheckBox):
                 def on_val(v: int) -> None:
                     if self._syncing:
                         return
@@ -584,16 +600,46 @@ class ControlPanelWindow(QWidget):
                     except Exception as e:
                         self._set_error(str(e))
 
-                return on_val, on_commit
+                def on_hval(_v: int) -> None:
+                    if self._syncing:
+                        return
+                    htimer.start()
 
-            on_val, on_commit = make_acc_handlers(acc_id, sl, vl, deb)
+                def on_hcommit() -> None:
+                    try:
+                        self._iface().SetAccessoryHSV(a_id, float(hslider.value()), 1.0, slider.value() / 100.0)
+                    except Exception as e:
+                        self._set_error(str(e))
+
+                def on_sync(ch: bool) -> None:
+                    if self._syncing:
+                        return
+                    f_chk.setVisible(not ch)
+                    h_box.setVisible(not ch and not f_chk.isChecked())
+                    self._iface().SetAccessorySync(a_id, bool(ch))
+
+                def on_fade(ch: bool) -> None:
+                    if self._syncing:
+                        return
+                    h_box.setVisible(not s_chk.isChecked() and not ch)
+                    self._iface().SetAccessoryFade(a_id, bool(ch))
+
+                return on_val, on_commit, on_hval, on_hcommit, on_sync, on_fade
+
+            on_val, on_commit, on_hval, on_hcommit, on_sync, on_fade = make_acc_handlers(acc_id, sl, hsl, vl, deb, hdeb, fchk, hue_box, schk)
             sl.valueChanged.connect(on_val)
             deb.timeout.connect(on_commit)
+            hsl.valueChanged.connect(on_hval)
+            hdeb.timeout.connect(on_hcommit)
+            schk.toggled.connect(on_sync)
+            fchk.toggled.connect(on_fade)
 
             sr.addWidget(schk)
+            sr.addWidget(fchk)
             sr.addWidget(sl, 1)
             sr.addWidget(vl)
             cl.addLayout(sr)
+            cl.addWidget(hue_box)
             self._acc_layout.addWidget(card)
             self._acc_widgets[acc_id] = {"pchk": pchk, "schk": schk, "slider": sl, "vl": vl}
 

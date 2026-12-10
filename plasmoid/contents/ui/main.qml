@@ -338,6 +338,14 @@ PlasmoidItem {
         dbusCall("SetAccessoryBrightness sd " + quoteShellArg(accId) + " " + bri.toFixed(3))
     }
 
+    function sendAccessoryHSV(accId, h, s, b) {
+        dbusCall("SetAccessoryHSV sddd " + quoteShellArg(accId) + " " + h.toFixed(1) + " " + s.toFixed(3) + " " + b.toFixed(3))
+    }
+
+    function sendAccessoryFade(accId, enabled) {
+        dbusCall("SetAccessoryFade sb " + quoteShellArg(accId) + " " + (enabled ? "true" : "false"))
+    }
+
     Timer {
         id: sceneRefreshTimer
         interval: 250
@@ -937,12 +945,22 @@ PlasmoidItem {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     property real localBri: modelData.brightness !== undefined ? modelData.brightness : 0.8
+                    property real localHue: modelData.hue !== undefined ? modelData.hue : 190.0
+                    property bool localSync: !!modelData.sync
+                    property bool localFade: !!modelData.fading
 
                     Timer {
                         id: accBriDebounce
                         interval: 65
                         repeat: false
                         onTriggered: root.sendAccessoryBrightness(modelData.id, accSection.localBri)
+                    }
+
+                    Timer {
+                        id: accHueDebounce
+                        interval: 55
+                        repeat: false
+                        onTriggered: root.sendAccessoryHSV(modelData.id, accSection.localHue, 1.0, accSection.localBri)
                     }
 
                     Kirigami.Separator { Layout.fillWidth: true }
@@ -964,14 +982,22 @@ PlasmoidItem {
                     RowLayout {
                         Layout.fillWidth: true
                         visible: !!modelData.power
-                        PlasmaComponents.Label {
-                            text: "Sync (" + Math.round(accSection.localBri * 100) + "%)"
-                            font.pointSize: Kirigami.Theme.smallFont.pointSize
-                            opacity: 0.75
+                        PlasmaComponents.CheckBox {
+                            text: "Sync"
+                            checked: accSection.localSync
+                            onToggled: {
+                                accSection.localSync = checked
+                                root.sendAccessorySync(modelData.id, checked)
+                            }
                         }
                         PlasmaComponents.CheckBox {
-                            checked: !!modelData.sync
-                            onToggled: root.sendAccessorySync(modelData.id, checked)
+                            text: "Fade"
+                            visible: !accSection.localSync
+                            checked: accSection.localFade
+                            onToggled: {
+                                accSection.localFade = checked
+                                root.sendAccessoryFade(modelData.id, checked)
+                            }
                         }
                         PlasmaComponents.Slider {
                             id: accSlider
@@ -988,6 +1014,49 @@ PlasmoidItem {
                             onMoved: {
                                 accSection.localBri = value
                                 accBriDebounce.restart()
+                            }
+                        }
+                        PlasmaComponents.Label {
+                            text: Math.round(accSection.localBri * 100) + "%"
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            opacity: 0.75
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        visible: !!modelData.power && !accSection.localSync && !accSection.localFade
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 6
+                            radius: 3
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.00; color: "#ff0000" }
+                                GradientStop { position: 0.17; color: "#ffff00" }
+                                GradientStop { position: 0.33; color: "#00ff00" }
+                                GradientStop { position: 0.50; color: "#00ffff" }
+                                GradientStop { position: 0.67; color: "#0000ff" }
+                                GradientStop { position: 0.83; color: "#ff00ff" }
+                                GradientStop { position: 1.00; color: "#ff0000" }
+                            }
+                        }
+                        PlasmaComponents.Slider {
+                            id: accHueSlider
+                            Layout.fillWidth: true
+                            from: 0
+                            to: 359
+                            stepSize: 1
+                            Binding {
+                                target: accHueSlider
+                                property: "value"
+                                value: accSection.localHue
+                                when: !accHueSlider.pressed
+                            }
+                            onMoved: {
+                                accSection.localHue = value
+                                accHueDebounce.restart()
                             }
                         }
                     }

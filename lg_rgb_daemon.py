@@ -178,6 +178,8 @@ class LGRGBService(dbus.service.Object):
         self._trigger_monitors_refresh()
         GLib.timeout_add_seconds(60, self._schedule_tick)
         GLib.timeout_add_seconds(4, self._schedule_tick_once)
+        self._acc_fade_last = time.monotonic()
+        GLib.timeout_add(80, self._accessory_fade_tick)
 
     # ------------------------------------------------------------------
     # State persistence (debounced & atomic)
@@ -417,6 +419,14 @@ class LGRGBService(dbus.service.Object):
     def _schedule_tick_once(self) -> bool:
         self._schedule_tick()
         return False
+
+    def _accessory_fade_tick(self) -> bool:
+        now = time.monotonic()
+        dt = min(0.25, max(0.01, now - self._acc_fade_last))
+        self._acc_fade_last = now
+        if not self._screen_locked:
+            self._accessories.tick_independent_fades(dt, self._hsv_to_rgb_tuple)
+        return True
 
     def _schedule_tick(self) -> bool:
         if not self.schedule.get("enabled", False) or self._screen_locked:
@@ -1087,6 +1097,21 @@ class LGRGBService(dbus.service.Object):
     @dbus.service.method(IFACE_NAME, in_signature="sd", out_signature="s")
     def SetAccessoryBrightness(self, acc_id: str, brightness: float) -> str:
         ok = self._accessories.set_accessory_brightness(str(acc_id), float(brightness), self.power)
+        if ok:
+            self._schedule_save_state()
+        return "" if ok else f"Unknown accessory: {acc_id}"
+
+    @dbus.service.method(IFACE_NAME, in_signature="sddd", out_signature="s")
+    def SetAccessoryHSV(self, acc_id: str, hue: float, saturation: float, brightness: float) -> str:
+        rgb = self._hsv_to_rgb_tuple(float(hue), float(saturation), 1.0)
+        ok = self._accessories.set_accessory_hsv(str(acc_id), float(hue), float(saturation), float(brightness), rgb)
+        if ok:
+            self._schedule_save_state()
+        return "" if ok else f"Unknown accessory: {acc_id}"
+
+    @dbus.service.method(IFACE_NAME, in_signature="sb", out_signature="s")
+    def SetAccessoryFade(self, acc_id: str, enabled: bool) -> str:
+        ok = self._accessories.set_accessory_fade(str(acc_id), bool(enabled))
         if ok:
             self._schedule_save_state()
         return "" if ok else f"Unknown accessory: {acc_id}"
