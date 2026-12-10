@@ -14,6 +14,10 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
 |---|---|
 | ![Synced RGB and Display Brightness](screenshots/widget-synced.png) | ![Independent Keyboard and Fade](screenshots/widget-independent.png) |
 
+### Settings & External Device Configuration (Example Setup)
+
+![LuxPane Settings GUI with example connections](screenshots/settings-example.png)
+
 ## Supported Hardware & Protocols
 
 1. **LG UltraGear Rear Hexagon / Sphere RGB Lighting**

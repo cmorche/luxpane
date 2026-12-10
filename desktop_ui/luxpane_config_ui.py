@@ -131,7 +131,7 @@ class LuxPaneConfigWindow(QWidget):
         layout.setSpacing(12)
 
         # ---- 1. Keyboard & General ----
-        grp_gen = QGroupBox("Keyboard Target & General")
+        grp_gen = QGroupBox("Keyboard Target && General")
         fg = QFormLayout(grp_gen)
         self._kbd_target = QComboBox()
         self._kbd_target.addItem("External QMK Keyboard Only", "external")
@@ -223,10 +223,10 @@ class LuxPaneConfigWindow(QWidget):
         layout.addWidget(grp_sched)
 
         # ---- 3. Local & LAN Auto-Discovery ----
-        grp_lan = QGroupBox("Local & LAN Auto-Discovery (HyperHDR / Hyperion / WLED / HA / Smart TVs)")
+        grp_lan = QGroupBox("Local && LAN Auto-Discovery (HyperHDR / Hyperion / WLED / HA / Smart TVs)")
         lv = QVBoxLayout(grp_lan)
         scan_bar = QHBoxLayout()
-        self._scan_btn = QPushButton("Scan Localhost & LAN")
+        self._scan_btn = QPushButton("Scan Localhost && LAN")
         self._scan_btn.clicked.connect(self._start_lan_scan)
         self._add_disc_btn = QPushButton("Add Selected Device")
         self._add_disc_btn.clicked.connect(self._add_discovered_device)
@@ -240,7 +240,7 @@ class LuxPaneConfigWindow(QWidget):
         layout.addWidget(grp_lan)
 
         # ---- 4. Home Assistant / MQTT / WLED / HyperHDR Accessories ----
-        grp_acc = QGroupBox("Home Assistant, MQTT, WLED & HyperHDR / Hyperion Accessories")
+        grp_acc = QGroupBox("Home Assistant, MQTT, WLED && HyperHDR / Hyperion Accessories")
         av = QVBoxLayout(grp_acc)
         self._acc_list = QListWidget()
         self._acc_list.setMaximumHeight(110)
@@ -297,7 +297,7 @@ class LuxPaneConfigWindow(QWidget):
         layout.addWidget(grp_acc)
 
         # ---- 4b. Philips Hue Bridge & Zones ----
-        grp_hue = QGroupBox("Philips Hue Bridge & Zone Control (CLIP v2)")
+        grp_hue = QGroupBox("Philips Hue Bridge && Zone Control (CLIP v2)")
         hf = QFormLayout(grp_hue)
         self._hue_ip = QLineEdit()
         self._hue_ip.setPlaceholderText("192.168.1.40 (or use Scan LAN above)")
@@ -363,7 +363,7 @@ class LuxPaneConfigWindow(QWidget):
         bar = QHBoxLayout()
         self._status_lbl = QLabel("")
         self._status_lbl.setProperty("muted", True)
-        save_btn = QPushButton("Save & Apply Settings")
+        save_btn = QPushButton("Save && Apply Settings")
         save_btn.setObjectName("primaryBtn")
         save_btn.clicked.connect(self.save_config)
         close_btn = QPushButton("Close")
