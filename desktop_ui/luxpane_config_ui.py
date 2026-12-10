@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+"""
+LuxPane Settings & Configuration GUI (PyQt6).
+
+Provides a dedicated dark-themed configuration dialog over session D-Bus
+(`com.local.LGUltraGearRGB`) for:
+- Keyboard target selection (External QMK, Internal Laptop if lid open, or Both)
+- Automatic display dimming schedule (NOAA Sunrise/Sunset or Custom HH:MM times)
+- Home Assistant (REST & MQTT), WLED, and HyperHDR / Hyperion / HyperK setup
+- LG webOS SSAP & Samsung Tizen Smart TV pairing and network control
+- One-click Local & LAN device discovery (HyperHDR, Hyperion, WLED, HA, LG/Samsung TVs)
+- General daemon settings (Lock Auto-Off, Ambient FPS, Resume recovery delay)
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+
+import dbus
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+BUS_NAME = "com.local.LGUltraGearRGB"
+OBJ_PATH = "/com/local/LGUltraGearRGB"
+IFACE_NAME = "com.local.LGUltraGearRGB"
+
+
+class LuxPaneConfigWindow(QWidget):
+    lan_scan_done = pyqtSignal(list)
+    pair_done = pyqtSignal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("LuxPane Settings")
+        self.setMinimumSize(560, 680)
+        self._bus = dbus.SessionBus()
+        self._accessories: list[dict] = []
+        self._tvs: list[dict] = []
+        self._discovered: list[dict] = []
+
+        self._apply_style()
+        self._build_ui()
+        self.lan_scan_done.connect(self._on_lan_scan_done)
+        self.pair_done.connect(self._on_pair_done)
+        self.load_config()
+
+    def _iface(self) -> dbus.Interface:
+        obj = self._bus.get_object(BUS_NAME, OBJ_PATH)
+        return dbus.Interface(obj, IFACE_NAME)
+
+    def _apply_style(self) -> None:
+        self.setStyleSheet(
+            """
+            QWidget {
+                background-color: #151820;
+                color: #e5e9f0;
+                font-size: 13px;
+            }
+            QGroupBox {
+                border: 1px solid #2e3442;
+                border-radius: 8px;
+                margin-top: 10px;
+                padding: 12px 10px 10px 10px;
+                font-weight: bold;
+                color: #88c0d0;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 10px;
+                padding: 0 4px;
+            }
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {
+                background-color: #1f2430;
+                color: #e5e9f0;
+                border: 1px solid #3b4252;
+                border-radius: 5px;
+                padding: 4px 7px;
+            }
+            QPushButton {
+                background-color: #262c3a;
+                color: #e5e9f0;
+                border: 1px solid #3b4252;
+                border-radius: 5px;
+                padding: 6px 12px;
+            }
+            QPushButton:hover { border-color: #88c0d0; }
+            QPushButton#primaryBtn {
+                background-color: #2563eb;
+                border-color: #3b82f6;
+                color: #ffffff;
+                font-weight: bold;
+            }
+            QCheckBox { color: #e5e9f0; spacing: 6px; }
+            QLabel[muted="true"] { color: #9aa3b2; font-size: 12px; font-weight: normal; }
+            """
+        )
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(10)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setSpacing(12)
+
+        # ---- 1. Keyboard & General ----
+        grp_gen = QGroupBox("Keyboard Target & General")
+        fg = QFormLayout(grp_gen)
+        self._kbd_target = QComboBox()
+        self._kbd_target.addItem("External QMK Keyboard Only", "external")
+        self._kbd_target.addItem("Internal Laptop Keyboard (Lid Open Only)", "internal")
+        self._kbd_target.addItem("Both External & Internal (Lid Open Only)", "both")
+        fg.addRow("Keyboard Lighting Target:", self._kbd_target)
+
+        self._lid_lbl = QLabel("Checking lid status...")
+        self._lid_lbl.setProperty("muted", True)
+        fg.addRow("Laptop Lid / Backlight:", self._lid_lbl)
+
+        self._lock_auto = QCheckBox("Auto-Off LEDs on Screen Lock (restore on unlock)")
+        fg.addRow("", self._lock_auto)
+
+        self._ambient_fps = QSpinBox()
+        self._ambient_fps.setRange(4, 30)
+        self._ambient_fps.setSuffix(" fps")
+        fg.addRow("Ambient Mode Capture Rate:", self._ambient_fps)
+
+        self._resume_ms = QSpinBox()
+        self._resume_ms.setRange(300, 10000)
+        self._resume_ms.setSingleStep(100)
+        self._resume_ms.setSuffix(" ms")
+        fg.addRow("Sleep/Resume USB Delay:", self._resume_ms)
+        layout.addWidget(grp_gen)
+
+        # ---- 2. Display Dimming Schedule ----
+        grp_sched = QGroupBox("Display Brightness Schedule (Sunrise/Sunset or Custom)")
+        fs = QFormLayout(grp_sched)
+        self._sched_en = QCheckBox("Enable automatic display dimming schedule")
+        fs.addRow("", self._sched_en)
+
+        self._sched_mode = QComboBox()
+        self._sched_mode.addItem("Sunrise / Sunset (Local Solar)", "solar")
+        self._sched_mode.addItem("Custom Times (HH:MM)", "custom")
+        self._sched_mode.currentIndexChanged.connect(self._update_sched_fields)
+        fs.addRow("Schedule Mode:", self._sched_mode)
+
+        self._lat = QDoubleSpinBox()
+        self._lat.setRange(-90.0, 90.0)
+        self._lat.setDecimals(4)
+        self._lon = QDoubleSpinBox()
+        self._lon.setRange(-180.0, 180.0)
+        self._lon.setDecimals(4)
+        coord_row = QHBoxLayout()
+        coord_row.addWidget(QLabel("Lat:"))
+        coord_row.addWidget(self._lat)
+        coord_row.addWidget(QLabel("Lon:"))
+        coord_row.addWidget(self._lon)
+        self._coord_w = QWidget()
+        self._coord_w.setLayout(coord_row)
+        fs.addRow("Coordinates:", self._coord_w)
+
+        self._day_time = QLineEdit("07:00")
+        self._night_time = QLineEdit("21:00")
+        time_row = QHBoxLayout()
+        time_row.addWidget(QLabel("Day:"))
+        time_row.addWidget(self._day_time)
+        time_row.addWidget(QLabel("Night:"))
+        time_row.addWidget(self._night_time)
+        self._time_w = QWidget()
+        self._time_w.setLayout(time_row)
+        fs.addRow("Custom Times:", self._time_w)
+
+        self._day_bri = QSpinBox()
+        self._day_bri.setRange(0, 100)
+        self._day_bri.setSuffix("%")
+        self._night_bri = QSpinBox()
+        self._night_bri.setRange(0, 100)
+        self._night_bri.setSuffix("%")
+        bri_row = QHBoxLayout()
+        bri_row.addWidget(QLabel("Day:"))
+        bri_row.addWidget(self._day_bri)
+        bri_row.addWidget(QLabel("Night:"))
+        bri_row.addWidget(self._night_bri)
+        fs.addRow("Target Brightness:", bri_row)
+
+        self._ramp_min = QSpinBox()
+        self._ramp_min.setRange(1, 180)
+        self._ramp_min.setSuffix(" min")
+        fs.addRow("Transition Ramp:", self._ramp_min)
+
+        self._warm_rgb = QCheckBox("Shift RGB lighting to warm amber at night")
+        fs.addRow("", self._warm_rgb)
+
+        self._sched_summary = QLabel("")
+        self._sched_summary.setProperty("muted", True)
+        fs.addRow("Computed Schedule:", self._sched_summary)
+        layout.addWidget(grp_sched)
+
+        # ---- 3. Local & LAN Auto-Discovery ----
+        grp_lan = QGroupBox("Local & LAN Auto-Discovery (HyperHDR / Hyperion / WLED / HA / Smart TVs)")
+        lv = QVBoxLayout(grp_lan)
+        scan_bar = QHBoxLayout()
+        self._scan_btn = QPushButton("Scan Localhost & LAN")
+        self._scan_btn.clicked.connect(self._start_lan_scan)
+        self._add_disc_btn = QPushButton("Add Selected Device")
+        self._add_disc_btn.clicked.connect(self._add_discovered_device)
+        scan_bar.addWidget(self._scan_btn)
+        scan_bar.addWidget(self._add_disc_btn)
+        scan_bar.addStretch(1)
+        lv.addLayout(scan_bar)
+        self._disc_list = QListWidget()
+        self._disc_list.setMaximumHeight(110)
+        lv.addWidget(self._disc_list)
+        layout.addWidget(grp_lan)
+
+        # ---- 4. Home Assistant / MQTT / WLED / HyperHDR Accessories ----
+        grp_acc = QGroupBox("Home Assistant, MQTT, WLED & HyperHDR / Hyperion Accessories")
+        av = QVBoxLayout(grp_acc)
+        self._acc_list = QListWidget()
+        self._acc_list.setMaximumHeight(110)
+        av.addWidget(self._acc_list)
+
+        af = QFormLayout()
+        self._acc_type = QComboBox()
+        self._acc_type.addItem("Home Assistant REST", "homeassistant_rest")
+        self._acc_type.addItem("Home Assistant / ESPHome MQTT", "homeassistant_mqtt")
+        self._acc_type.addItem("WLED (ESP8266/ESP32)", "wled")
+        self._acc_type.addItem("HyperHDR / Hyperion / HyperK", "hyperhdr")
+        af.addRow("Type:", self._acc_type)
+        self._acc_name = QLineEdit()
+        self._acc_name.setPlaceholderText("Desk Lamp / HyperHDR / WLED Strip")
+        af.addRow("Name:", self._acc_name)
+        self._acc_host = QLineEdit()
+        self._acc_host.setPlaceholderText("192.168.1.50 or http://homeassistant.local:8123")
+        af.addRow("Host / URL:", self._acc_host)
+        self._acc_port = QSpinBox()
+        self._acc_port.setRange(1, 65535)
+        self._acc_port.setValue(8090)
+        af.addRow("Port (MQTT/HyperHDR):", self._acc_port)
+        self._acc_entity = QLineEdit()
+        self._acc_entity.setPlaceholderText("light.desk_lamp or homeassistant/light/desk/set")
+        af.addRow("Entity ID / MQTT Topic:", self._acc_entity)
+        self._acc_token = QLineEdit()
+        self._acc_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self._acc_token.setPlaceholderText("HA Long-Lived Token / MQTT Password / Hyperion Token")
+        af.addRow("Token / Password:", self._acc_token)
+        self._acc_user = QLineEdit()
+        self._acc_user.setPlaceholderText("MQTT username (optional)")
+        af.addRow("Username (MQTT):", self._acc_user)
+        av.addLayout(af)
+
+        ab = QHBoxLayout()
+        add_acc_btn = QPushButton("Add Accessory")
+        add_acc_btn.clicked.connect(self._add_accessory)
+        rm_acc_btn = QPushButton("Remove Selected")
+        rm_acc_btn.clicked.connect(self._remove_accessory)
+        ab.addWidget(add_acc_btn)
+        ab.addWidget(rm_acc_btn)
+        ab.addStretch(1)
+        av.addLayout(ab)
+        layout.addWidget(grp_acc)
+
+        # ---- 5. Smart TVs (LG webOS SSAP / Samsung Tizen) ----
+        grp_tv = QGroupBox("Smart TVs Connected as Monitors (LG webOS SSAP / Samsung Tizen)")
+        tvv = QVBoxLayout(grp_tv)
+        self._tv_list = QListWidget()
+        self._tv_list.setMaximumHeight(90)
+        tvv.addWidget(self._tv_list)
+
+        tf = QFormLayout()
+        self._tv_type = QComboBox()
+        self._tv_type.addItem("LG webOS TV (LG Connect Apps / SSAP)", "lg_webos")
+        self._tv_type.addItem("Samsung Smart TV (Tizen WebSocket)", "samsung_tizen")
+        tf.addRow("TV Platform:", self._tv_type)
+        self._tv_name = QLineEdit()
+        self._tv_name.setPlaceholderText("LG OLED C3 / Samsung S90C")
+        tf.addRow("Display Name:", self._tv_name)
+        self._tv_ip = QLineEdit()
+        self._tv_ip.setPlaceholderText("192.168.1.80")
+        tf.addRow("TV LAN IP:", self._tv_ip)
+        tvv.addLayout(tf)
+
+        tb = QHBoxLayout()
+        add_tv_btn = QPushButton("Add TV")
+        add_tv_btn.clicked.connect(self._add_tv)
+        pair_tv_btn = QPushButton("Pair TV (Accept on Screen)")
+        pair_tv_btn.clicked.connect(self._pair_tv)
+        rm_tv_btn = QPushButton("Remove Selected")
+        rm_tv_btn.clicked.connect(self._remove_tv)
+        tb.addWidget(add_tv_btn)
+        tb.addWidget(pair_tv_btn)
+        tb.addWidget(rm_tv_btn)
+        tb.addStretch(1)
+        tvv.addLayout(tb)
+        layout.addWidget(grp_tv)
+
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+
+        # Bottom status + Save button bar
+        bar = QHBoxLayout()
+        self._status_lbl = QLabel("")
+        self._status_lbl.setProperty("muted", True)
+        save_btn = QPushButton("Save & Apply Settings")
+        save_btn.setObjectName("primaryBtn")
+        save_btn.clicked.connect(self.save_config)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.close)
+        bar.addWidget(self._status_lbl, 1)
+        bar.addWidget(save_btn)
+        bar.addWidget(close_btn)
+        outer.addLayout(bar)
+
+    def _update_sched_fields(self) -> None:
+        is_solar = self._sched_mode.currentData() == "solar"
+        self._coord_w.setVisible(is_solar)
+        self._time_w.setVisible(not is_solar)
+
+    def _refresh_lists(self) -> None:
+        self._acc_list.clear()
+        for a in self._accessories:
+            label = f"{a.get('name', a.get('id'))} [{a.get('type')}] - {a.get('host') or a.get('url', '')}"
+            if not a.get("enabled", True):
+                label += " (disabled)"
+            self._acc_list.addItem(label)
+
+        self._tv_list.clear()
+        for t in self._tvs:
+            self._tv_list.addItem(f"{t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host') or t.get('ip', '')}")
+
+    def load_config(self) -> None:
+        try:
+            cfg = json.loads(str(self._iface().GetConfigJson()))
+        except Exception as exc:
+            self._status_lbl.setText(f"Daemon error: {exc}")
+            return
+
+        kt = cfg.get("kbd_target", "external")
+        idx = self._kbd_target.findData(kt)
+        if idx >= 0:
+            self._kbd_target.setCurrentIndex(idx)
+
+        lid_str = "Lid Open" if cfg.get("lid_open", True) else "Lid Closed"
+        has_int = "Backlight Detected" if cfg.get("internal_kbd_present") else "No Internal Backlight"
+        self._lid_lbl.setText(f"{lid_str} | {has_int}")
+
+        self._lock_auto.setChecked(bool(cfg.get("auto_off_on_lock", True)))
+        self._ambient_fps.setValue(int(cfg.get("ambient_fps", 12)))
+        self._resume_ms.setValue(int(cfg.get("resume_delay_ms", 1800)))
+
+        sc = cfg.get("schedule") or {}
+        self._sched_en.setChecked(bool(sc.get("enabled", False)))
+        s_idx = self._sched_mode.findData(sc.get("mode", "solar"))
+        if s_idx >= 0:
+            self._sched_mode.setCurrentIndex(s_idx)
+        self._lat.setValue(float(sc.get("latitude", 40.7128)))
+        self._lon.setValue(float(sc.get("longitude", -74.0060)))
+        self._day_time.setText(str(sc.get("day_time", "07:00")))
+        self._night_time.setText(str(sc.get("night_time", "21:00")))
+        self._day_bri.setValue(int(sc.get("day_brightness", 75)))
+        self._night_bri.setValue(int(sc.get("night_brightness", 30)))
+        self._ramp_min.setValue(int(sc.get("transition_minutes", 30)))
+        self._warm_rgb.setChecked(bool(sc.get("warm_rgb_at_night", False)))
+        self._sched_summary.setText(str(cfg.get("schedule_summary", "")))
+        self._update_sched_fields()
+
+        self._accessories = list(cfg.get("accessories") or [])
+        self._tvs = list(cfg.get("tvs") or [])
+        self._refresh_lists()
+        self._status_lbl.setText("Loaded settings from luxpane.service")
+
+    def _start_lan_scan(self) -> None:
+        self._scan_btn.setEnabled(False)
+        self._status_lbl.setText("Scanning localhost and LAN for HyperHDR, WLED, HA, and Smart TVs...")
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                res = json.loads(str(iface.DiscoverLanDevicesJson()))
+            except Exception:
+                res = []
+            self.lan_scan_done.emit(res)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_lan_scan_done(self, items: list) -> None:
+        self._scan_btn.setEnabled(True)
+        self._discovered = items
+        self._disc_list.clear()
+        for d in items:
+            self._disc_list.addItem(f"{d.get('name')} [{d.get('type')}] - {d.get('detail', '')}")
+        self._status_lbl.setText(f"Found {len(items)} device(s) on localhost/LAN")
+
+    def _add_discovered_device(self) -> None:
+        row = self._disc_list.currentRow()
+        if row < 0 or row >= len(self._discovered):
+            return
+        d = self._discovered[row]
+        kind = d.get("type", "")
+        if kind in ("lg_webos", "samsung_tizen"):
+            self._tvs.append({"id": d["id"], "name": d["name"], "type": kind, "host": d["host"], "enabled": True})
+        else:
+            item = {
+                "id": d["id"],
+                "name": d["name"],
+                "type": kind,
+                "enabled": True,
+                "host": d.get("host", ""),
+                "port": int(d.get("port", 8090)),
+                "sync": True,
+                "power": True,
+                "brightness": 0.8,
+            }
+            if d.get("url"):
+                item["url"] = d["url"]
+            self._accessories.append(item)
+        self._refresh_lists()
+        self._status_lbl.setText(f"Added {d.get('name')} (click Save & Apply)")
+
+    def _add_accessory(self) -> None:
+        kind = str(self._acc_type.currentData())
+        host = self._acc_host.text().strip()
+        if not host:
+            self._status_lbl.setText("Host / URL is required")
+            return
+        name = self._acc_name.text().strip() or f"{kind} ({host})"
+        acc_id = f"{kind}_{len(self._accessories) + 1}"
+        item: dict = {
+            "id": acc_id,
+            "name": name,
+            "type": kind,
+            "enabled": True,
+            "sync": True,
+            "power": True,
+            "brightness": 0.8,
+        }
+        if kind == "homeassistant_rest":
+            item["url"] = host if host.startswith(("http://", "https://")) else f"http://{host}:8123"
+            item["token"] = self._acc_token.text().strip()
+            item["entity_id"] = self._acc_entity.text().strip()
+        elif kind == "homeassistant_mqtt":
+            item["host"] = host
+            item["port"] = int(self._acc_port.value())
+            item["topic"] = self._acc_entity.text().strip()
+            item["username"] = self._acc_user.text().strip()
+            item["password"] = self._acc_token.text().strip()
+        elif kind == "wled":
+            item["host"] = host
+            item["segment"] = 0
+        elif kind == "hyperhdr":
+            item["host"] = host
+            item["port"] = int(self._acc_port.value())
+            item["token"] = self._acc_token.text().strip()
+            item["priority"] = 50
+        self._accessories.append(item)
+        self._refresh_lists()
+        self._status_lbl.setText(f"Added '{name}' (click Save & Apply)")
+
+    def _remove_accessory(self) -> None:
+        row = self._acc_list.currentRow()
+        if 0 <= row < len(self._accessories):
+            self._accessories.pop(row)
+            self._refresh_lists()
+
+    def _add_tv(self) -> None:
+        ip = self._tv_ip.text().strip()
+        if not ip:
+            self._status_lbl.setText("TV LAN IP is required")
+            return
+        kind = str(self._tv_type.currentData())
+        name = self._tv_name.text().strip() or f"{'LG webOS TV' if kind == 'lg_webos' else 'Samsung TV'} ({ip})"
+        self._tvs.append({"id": f"tv_{kind}_{ip.replace('.', '_')}", "name": name, "type": kind, "host": ip, "enabled": True})
+        self._refresh_lists()
+        self._status_lbl.setText(f"Added '{name}' (click Save & Apply)")
+
+    def _remove_tv(self) -> None:
+        row = self._tv_list.currentRow()
+        if 0 <= row < len(self._tvs):
+            self._tvs.pop(row)
+            self._refresh_lists()
+
+    def _pair_tv(self) -> None:
+        ip = self._tv_ip.text().strip()
+        kind = str(self._tv_type.currentData())
+        if not ip:
+            row = self._tv_list.currentRow()
+            if 0 <= row < len(self._tvs):
+                ip = str(self._tvs[row].get("host", ""))
+                kind = str(self._tvs[row].get("type", "lg_webos"))
+        if not ip:
+            self._status_lbl.setText("Enter or select a TV IP first")
+            return
+        self._status_lbl.setText(f"Pairing with {ip} — accept the prompt on your TV screen...")
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                res = str(iface.PairTV(kind, ip))
+            except Exception as exc:
+                res = str(exc)
+            self.pair_done.emit(res)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_pair_done(self, msg: str) -> None:
+        self._status_lbl.setText(msg)
+
+    def save_config(self) -> None:
+        payload = {
+            "kbd_target": str(self._kbd_target.currentData()),
+            "auto_off_on_lock": self._lock_auto.isChecked(),
+            "ambient_fps": int(self._ambient_fps.value()),
+            "resume_delay_ms": int(self._resume_ms.value()),
+            "schedule": {
+                "enabled": self._sched_en.isChecked(),
+                "mode": str(self._sched_mode.currentData()),
+                "latitude": float(self._lat.value()),
+                "longitude": float(self._lon.value()),
+                "day_time": self._day_time.text().strip(),
+                "night_time": self._night_time.text().strip(),
+                "day_brightness": int(self._day_bri.value()),
+                "night_brightness": int(self._night_bri.value()),
+                "transition_minutes": int(self._ramp_min.value()),
+                "warm_rgb_at_night": self._warm_rgb.isChecked(),
+            },
+            "accessories": self._accessories,
+            "tvs": self._tvs,
+        }
+        try:
+            err = str(self._iface().SaveConfigJson(json.dumps(payload)))
+            if err:
+                self._status_lbl.setText(f"Save error: {err}")
+            else:
+                self._status_lbl.setText("Settings saved and applied.")
+                self.load_config()
+        except Exception as exc:
+            self._status_lbl.setText(f"D-Bus error: {exc}")
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("luxpane-settings")
+    win = LuxPaneConfigWindow()
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

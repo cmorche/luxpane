@@ -14,6 +14,11 @@ install_daemon() {
     systemctl --user daemon-reload
     systemctl --user enable luxpane.service
     systemctl --user restart luxpane.service
+
+    mkdir -p "${HOME}/.local/bin"
+    chmod +x "${REPO_DIR}/luxpane_cli.py" "${REPO_DIR}/desktop_ui/luxpane_config_ui.py"
+    ln -sf "${REPO_DIR}/desktop_ui/luxpane_config_ui.py" "${HOME}/.local/bin/luxpane-settings"
+    ln -sf "${REPO_DIR}/luxpane_cli.py" "${HOME}/.local/bin/luxpane-cli"
 }
 
 install_kde() {

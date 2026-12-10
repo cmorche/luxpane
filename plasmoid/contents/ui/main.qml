@@ -37,6 +37,9 @@ PlasmoidItem {
     property bool kbdPresent: false
     property string kbdName: "QMK Keyboard"
     property string kbdProtocol: ""
+    property string kbdTarget: "external"
+    property bool internalKbdPresent: false
+    property bool lidOpen: true
     property bool kbdPower: true
     property bool syncKeyboard: false
     property real kbdHue: 190
@@ -115,6 +118,9 @@ PlasmoidItem {
                     root.kbdPresent = !!st.kbd_present
                     if (st.kbd_name) root.kbdName = st.kbd_name
                     root.kbdProtocol = st.kbd_protocol || ""
+                    root.kbdTarget = st.kbd_target || "external"
+                    root.internalKbdPresent = !!st.internal_kbd_present
+                    root.lidOpen = st.lid_open !== false
 
                     if (!root.hsvInFlight && !root.hsvPending) {
                         root.powerOn = st.power
@@ -252,6 +258,16 @@ PlasmoidItem {
         dbusCall("SetKeyboardPower b " + (enabled ? "true" : "false"))
     }
 
+    function sendKeyboardTarget(target) {
+        root.kbdTarget = target
+        dbusCall("SetKeyboardTarget s " + quoteShellArg(target))
+    }
+
+    function openSettingsGui() {
+        root.cmdSeq += 1
+        exec.connectSource("sh -c 'luxpane-settings >/dev/null 2>&1 & # " + root.cmdSeq + "'")
+    }
+
     function sendKeyboardSync(enabled) {
         root.syncKeyboard = enabled
         dbusCall("SetKeyboardSync b " + (enabled ? "true" : "false"))
@@ -362,10 +378,18 @@ PlasmoidItem {
         }
     }
 
-    // One follow-up read 450 ms after opening popup to pick up async background monitor brightness
+    // Follow-up reads at 750 ms and 1800 ms after opening popup so late-enumerated DP-MST
+    // displays (e.g., Gigabyte M27QA) and slow ddcutil probes always populate the list.
     Timer {
         id: asyncMonFetchTimer
-        interval: 450
+        interval: 750
+        repeat: false
+        onTriggered: root.refreshMonitors(false)
+    }
+
+    Timer {
+        id: asyncMonFetchTimer2
+        interval: 1800
         repeat: false
         onTriggered: root.refreshMonitors(false)
     }
@@ -383,6 +407,7 @@ PlasmoidItem {
             refreshState()
             refreshMonitors(true)
             asyncMonFetchTimer.restart()
+            asyncMonFetchTimer2.restart()
         }
     }
 
@@ -704,15 +729,15 @@ PlasmoidItem {
                 }
             }
 
-            // ===================== SECTION 2: INDEPENDENT QMK KEYBOARD =====================
+            // ===================== SECTION 2: INDEPENDENT QMK / LAPTOP KEYBOARD =====================
             Kirigami.Separator {
                 Layout.fillWidth: true
-                visible: root.kbdPresent
+                visible: root.kbdPresent || root.internalKbdPresent
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: root.kbdPresent
+                visible: root.kbdPresent || root.internalKbdPresent
                 Rectangle {
                     width: 14
                     height: 14
@@ -724,7 +749,9 @@ PlasmoidItem {
                     border.width: 1
                 }
                 PlasmaComponents.Label {
-                    text: root.kbdName
+                    text: root.kbdTarget === "internal"
+                        ? ("Laptop Keyboard" + (root.lidOpen ? "" : " (Lid Closed)"))
+                        : (root.kbdPresent ? root.kbdName : "Laptop Keyboard")
                     font.bold: true
                     elide: Text.ElideRight
                     Layout.fillWidth: true
@@ -732,6 +759,25 @@ PlasmoidItem {
                 PlasmaComponents.Switch {
                     checked: root.kbdPower
                     onToggled: root.sendKeyboardPower(checked)
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.internalKbdPresent && root.kbdPower
+                PlasmaComponents.Label {
+                    text: "Target"
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    opacity: 0.75
+                }
+                PlasmaComponents.ComboBox {
+                    Layout.fillWidth: true
+                    model: ["External QMK", "Internal (Lid Open)", "Both"]
+                    currentIndex: root.kbdTarget === "internal" ? 1 : (root.kbdTarget === "both" ? 2 : 0)
+                    onActivated: function(idx) {
+                        var t = idx === 1 ? "internal" : (idx === 2 ? "both" : "external")
+                        root.sendKeyboardTarget(t)
+                    }
                 }
             }
 
@@ -1027,6 +1073,13 @@ PlasmoidItem {
                     checked: root.autoOffOnLock
                     onToggled: root.sendAutoOffOnLock(checked)
                 }
+            }
+
+            PlasmaComponents.Button {
+                Layout.fillWidth: true
+                icon.name: "configure"
+                text: "Settings (HA / Schedule / TV / LAN)"
+                onClicked: root.openSettingsGui()
             }
 
             PlasmaComponents.Label {

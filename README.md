@@ -26,14 +26,20 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
    - **LG USB HID-I2C** (`043e:9a8a` / `9a39` / `9a40`, Usage Page `0xFF00`) -- tunnels full DDC/CI over USB, bypassing DisplayPort MST hub and Thunderbolt dock limitations.
    - **Gigabyte USB Billboard** (`2109:8883`) -- USB control-transfer OSD/KVM driver for M-series panels (with automatic echo validation for pure Billboard `2109:8884` revisions).
    - **KDE `org.kde.ScreenBrightness`**, **GNOME `org.gnome.SettingsDaemon.Power.Screen`**, and **`systemd-logind` / `brightnessctl`** -- seamless Wayland/HDR and internal panel brightness integration across every Linux desktop.
-4. **WLED & Home Assistant Accessories (`accessories.py`)**
-   - Zero-dependency async clients for **WLED** (`POST /json/state`), **Home Assistant REST API** (`/api/services/light/turn_on|turn_off`), and **Home Assistant / ESPHome MQTT JSON** lights (stdlib MQTT 3.1.1 over raw TCP sockets).
-   - Configured in `~/.config/luxpane/accessories.json` (see `accessories.example.json`); each accessory exposes independent power, sync, and brightness controls in the widget.
-5. **Wayland PipeWire Ambient Mode (`ambient_wayland.py`)**
-   - Uses XDG Desktop Portal (`org.freedesktop.portal.ScreenCast` with `persist_mode=2` restore tokens) and GStreamer `pipewiresrc` downscaled to 32x18 RGB at 12-15 fps for low-CPU single-zone ambient bias lighting with exponential smoothing.
-6. **Scene Presets & Automatic Lock-Screen / Sleep Recovery (`lg_rgb_daemon.py` + `luxpane_cli.py`)**
-   - One-click **Day / Night / Dark / Focus** scene presets (customizable via `luxpane_cli.py save-scene`) applying Display RGB, QMK keyboard, accessories, and display brightness together.
-   - Subscribes to `org.freedesktop.ScreenSaver`, `org.gnome.ScreenSaver`, and `org.freedesktop.login1` (`Lock`/`Unlock` + `PrepareForSleep`) to turn off desk LEDs automatically on lock and recover QMK/USB lighting cleanly on wake.
+4. **WLED, Home Assistant & HyperHDR / Hyperion / HyperK Accessories (`accessories.py`)**
+   - Zero-dependency async clients for **WLED** (`POST /json/state`), **Home Assistant REST API** (`/api/services/light/turn_on|turn_off`), **Home Assistant / ESPHome MQTT JSON** lights (persistent stdlib MQTT 3.1.1 keep-alive TCP socket), and **HyperHDR / Hyperion.NG / HyperK** JSON-RPC (`POST /json-rpc` priority 50).
+   - Built-in localhost & LAN auto-discovery (`avahi-browse` + HTTP probe + SSDP) accessible via the **Settings GUI** (`luxpane-settings`).
+5. **Internal Laptop Keyboard Backlight (Lid-Aware) (`laptop_kbd.py`)**
+   - Choose between **External QMK**, **Internal Laptop Keyboard (lid open only)**, or **Both** via `org.freedesktop.UPower.KbdBacklight` and `LidIsClosed` gating.
+6. **Smart TVs Used as Monitors (`tv_control.py`)**
+   - Zero-dependency RFC 6455 WebSocket clients for **LG webOS TVs** (LG Connect Apps / SSAP `ws://:3000` & `wss://:3001` with client-key persistence, OLED/backlight brightness, screen power) and **Samsung Tizen Smart TVs** (`wss://:8002` + optional SmartThings REST).
+7. **Solar / Custom-Time Display Dimming & Config GUI (`schedule_solar.py`, `desktop_ui/luxpane_config_ui.py`)**
+   - Pure-Python NOAA sunrise/sunset or custom `HH:MM` smooth display dimming schedule with automatic manual-override pause and optional warm night RGB shift.
+   - Dedicated dark-themed **Settings GUI** (`luxpane-settings`) launched directly from the widget for configuring Home Assistant/MQTT, HyperHDR, Smart TVs, keyboard target, schedule, and daemon options.
+8. **Wayland PipeWire Ambient Mode (`ambient_wayland.py`)**
+   - Uses XDG Desktop Portal (`org.freedesktop.portal.ScreenCast` with `persist_mode=2` restore tokens) and GStreamer `pipewiresrc` downscaled to 32x18 RGB for low-CPU single-zone ambient bias lighting with exponential smoothing.
+9. **Scene Presets & Automatic Lock-Screen / Sleep Recovery (`lg_rgb_daemon.py` + `luxpane_cli.py`)**
+   - One-click **Day / Night / Dark / Focus** scene presets and automatic LED shutoff on screen lock + USB/QMK recovery on sleep wake, plus real-time KDE `org.kde.ScreenBrightness` hot-plug signal listening.
 
 ## Desktop Environments Supported
 

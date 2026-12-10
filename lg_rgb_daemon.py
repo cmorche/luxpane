@@ -32,9 +32,12 @@ from gi.repository import GLib
 
 import accessories
 import ambient_wayland
+import laptop_kbd
 import lg_rgb
 import monitor_control
 import qmk_srgb
+import schedule_solar
+import tv_control
 
 BUS_NAME = "com.local.LGUltraGearRGB"
 OBJ_PATH = "/com/local/LGUltraGearRGB"
@@ -113,7 +116,8 @@ class LGRGBService(dbus.service.Object):
         self.period = 15.0          # Seconds per full spectrum cycle
         self.slot = 1
 
-        # Independent Keyboard / Accessory RGB state (QMK / VIA / Vial / SignalRGB)
+        # Independent Keyboard / Accessory RGB state (QMK / VIA / Vial / SignalRGB + Internal Laptop)
+        self.kbd_target = "external"  # "external" | "internal" | "both"
         self.kbd_power = True
         self.sync_keyboard = False  # When True, mirrors Display RGB hue/sat/fade (keeps own power & brightness)
         self.kbd_hue = 190.0        # Independent keyboard hue when sync_keyboard is False
@@ -121,6 +125,7 @@ class LGRGBService(dbus.service.Object):
         self.kbd_brightness = 0.7   # Independent keyboard brightness 0.0..1.0
         self.kbd_effect = 1         # Standalone QMK effect ID (1 = Solid Color)
         self.kbd_speed = 0.5        # Standalone QMK effect speed 0.0..1.0
+        self._laptop_kbd = laptop_kbd.LaptopKeyboardBacklight()
 
         # Runtime state and persistent HID handles
         self.hex_color = "00d9ff"
@@ -138,18 +143,25 @@ class LGRGBService(dbus.service.Object):
         self._last_tx_time = 0.0
         self._last_rgb_tuple: tuple[int, int, int] | None = None
 
-        # Ambient Mode, Lock Auto-Off, Scenes, and Network Accessories (WLED / Home Assistant)
+        # Ambient Mode, Lock Auto-Off, Scenes, Schedule, and Network Accessories (WLED / Home Assistant / HyperHDR)
         self.ambient = False
         self.ambient_error = ""
+        self.ambient_fps = 12
+        self.resume_delay_ms = 1800
         self.auto_off_on_lock = True
         self._screen_locked = False
         self.active_scene = ""
         self.scenes: dict[str, dict] = {k: dict(v) for k, v in DEFAULT_SCENES.items()}
+        self.schedule: dict = dict(schedule_solar.DEFAULT_SCHEDULE)
+        self._schedule_last_phase = ""
+        self._schedule_last_bri: int | None = None
+        self._schedule_manual_override = False
         self._accessories = accessories.AccessoryManager()
         self._ambient_sampler = ambient_wayland.WaylandAmbientSampler(
             bus=bus_name.get_bus(),
             on_color=self._on_ambient_color,
             on_state=self._on_ambient_state,
+            fps=self.ambient_fps,
         )
 
         # Cached multi-monitor brightness state populated asynchronously
@@ -161,7 +173,10 @@ class LGRGBService(dbus.service.Object):
         self._apply_all_initial()
         self._subscribe_sleep_signals()
         self._subscribe_lock_signals(bus_name.get_bus())
+        self._subscribe_display_signals(bus_name.get_bus())
         self._trigger_monitors_refresh()
+        GLib.timeout_add_seconds(60, self._schedule_tick)
+        GLib.timeout_add_seconds(4, self._schedule_tick_once)
 
     # ------------------------------------------------------------------
     # State persistence (debounced & atomic)
@@ -178,6 +193,9 @@ class LGRGBService(dbus.service.Object):
             self.fading = bool(data.get("fading", False))
             self.period = max(1.0, float(data.get("period", 15.0)))
 
+            self.kbd_target = str(data.get("kbd_target", "external"))
+            if self.kbd_target not in ("external", "internal", "both"):
+                self.kbd_target = "external"
             self.kbd_power = bool(data.get("kbd_power", True))
             self.sync_keyboard = bool(data.get("sync_keyboard", False))
             self.kbd_hue = float(data.get("kbd_hue", self.hue)) % 360.0
@@ -186,6 +204,12 @@ class LGRGBService(dbus.service.Object):
             self.kbd_effect = int(data.get("kbd_effect", 1))
             self.kbd_speed = max(0.0, min(1.0, float(data.get("kbd_speed", 0.5))))
             self.auto_off_on_lock = bool(data.get("auto_off_on_lock", True))
+            self.ambient_fps = max(4, min(30, int(data.get("ambient_fps", 12))))
+            self.resume_delay_ms = max(300, min(10000, int(data.get("resume_delay_ms", 1800))))
+            if isinstance(data.get("schedule"), dict):
+                merged_sched = dict(schedule_solar.DEFAULT_SCHEDULE)
+                merged_sched.update(data["schedule"])
+                self.schedule = merged_sched
             if isinstance(data.get("scenes"), dict):
                 merged = {k: dict(v) for k, v in DEFAULT_SCENES.items()}
                 for sid, sc in data["scenes"].items():
@@ -215,6 +239,7 @@ class LGRGBService(dbus.service.Object):
                 "brightness": round(self.brightness, 3),
                 "fading": self.fading,
                 "period": round(self.period, 2),
+                "kbd_target": self.kbd_target,
                 "kbd_power": self.kbd_power,
                 "sync_keyboard": self.sync_keyboard,
                 "kbd_hue": round(self.kbd_hue, 2),
@@ -223,6 +248,9 @@ class LGRGBService(dbus.service.Object):
                 "kbd_effect": self.kbd_effect,
                 "kbd_speed": round(self.kbd_speed, 3),
                 "auto_off_on_lock": self.auto_off_on_lock,
+                "ambient_fps": self.ambient_fps,
+                "resume_delay_ms": self.resume_delay_ms,
+                "schedule": self.schedule,
                 "scenes": self.scenes,
                 "accessory_overrides": self._accessories.export_overrides(),
             }
@@ -334,6 +362,109 @@ class LGRGBService(dbus.service.Object):
             self._apply_keyboard_state(force=False)
         return False
 
+    def _subscribe_display_signals(self, session_bus: dbus.SessionBus) -> None:
+        """
+        Listen for KDE ScreenBrightness hot-plug/brightness signals so external DP-MST
+        monitors (e.g., Gigabyte M27QA) appear immediately without manual intervention,
+        and watch UPower LidIsClosed for internal laptop keyboard gating.
+        """
+        for sig in ("DisplayAdded", "DisplayRemoved"):
+            try:
+                session_bus.add_signal_receiver(
+                    lambda *_args: self._trigger_monitors_refresh(),
+                    signal_name=sig,
+                    dbus_interface="org.kde.ScreenBrightness",
+                    bus_name="org.kde.ScreenBrightness",
+                )
+            except Exception:
+                pass
+        try:
+            session_bus.add_signal_receiver(
+                self._on_kde_brightness_changed,
+                signal_name="BrightnessChanged",
+                dbus_interface="org.kde.ScreenBrightness",
+                bus_name="org.kde.ScreenBrightness",
+            )
+        except Exception:
+            pass
+        try:
+            sys_bus = dbus.SystemBus()
+            sys_bus.add_signal_receiver(
+                self._on_upower_props_changed,
+                signal_name="PropertiesChanged",
+                dbus_interface="org.freedesktop.DBus.Properties",
+                bus_name="org.freedesktop.UPower",
+                path="/org/freedesktop/UPower",
+            )
+        except Exception:
+            pass
+
+    def _on_kde_brightness_changed(self, display_name: str, _val: int, _src: str = "", _ctx: str = "") -> None:
+        # If KDE reports a display not yet in our cache (e.g., late-enumerated MST monitor), refresh immediately.
+        dname = str(display_name)
+        with self._monitors_lock:
+            known = any(m.get("kde_name") == dname or m.get("id") == f"kde:{dname}" for m in self._monitors_cache)
+        if not known:
+            self._trigger_monitors_refresh()
+
+    def _on_upower_props_changed(self, _iface: str, changed: dict, _invalidated: list) -> None:
+        if "LidIsClosed" in changed:
+            lid_open = not bool(changed["LidIsClosed"])
+            if lid_open and self.kbd_target in ("internal", "both") and self.kbd_power:
+                self._apply_keyboard_state(force=True)
+
+    def _schedule_tick_once(self) -> bool:
+        self._schedule_tick()
+        return False
+
+    def _schedule_tick(self) -> bool:
+        if not self.schedule.get("enabled", False) or self._screen_locked:
+            return True
+        try:
+            ev = schedule_solar.evaluate_schedule(self.schedule)
+        except Exception:
+            return True
+        phase = ev["phase"]
+        target_bri = int(ev["target_brightness"])
+
+        # Clear manual override automatically when crossing into a new phase (e.g., day -> sunset)
+        if phase != self._schedule_last_phase:
+            self._schedule_last_phase = phase
+            self._schedule_manual_override = False
+
+        if self._schedule_manual_override:
+            return True
+
+        if self._schedule_last_bri != target_bri:
+            self._schedule_last_bri = target_bri
+
+            def apply_sched() -> None:
+                with self._monitors_lock:
+                    mons = list(self._monitors_cache)
+                if not mons:
+                    mons = monitor_control.get_all_monitors_state(include_internal=False, brightness_only=True)
+                    with self._monitors_lock:
+                        self._monitors_cache = mons
+                for m in mons:
+                    mid = m.get("id")
+                    if not mid:
+                        continue
+                    monitor_control.set_monitor_property(mid, "brightness", target_bri)
+                    with self._monitors_lock:
+                        for cm in self._monitors_cache:
+                            if cm.get("id") == mid:
+                                cm["brightness"] = target_bri
+
+            threading.Thread(target=apply_sched, daemon=True).start()
+
+            if self.schedule.get("warm_rgb_at_night") and phase in ("sunset", "night") and self.power and not self.fading and not self.ambient:
+                self.hue = 24.0
+                self.saturation = 0.85
+                self._apply_display_hsv(force=False)
+                if self.sync_keyboard and self.kbd_power:
+                    self._apply_keyboard_state(force=False)
+        return True
+
     def _on_prepare_for_sleep(self, sleeping: bool) -> None:
         if bool(sleeping):
             # Entering sleep: pause fade/ambient timers and release HID fds before USB bus suspend.
@@ -348,7 +479,7 @@ class LGRGBService(dbus.service.Object):
             # Resumed from sleep: wait briefly for Thunderbolt/USB hubs to re-enumerate, then recover.
             if self._resume_source_id is not None:
                 GLib.source_remove(self._resume_source_id)
-            self._resume_source_id = GLib.timeout_add(1800, self._recover_after_resume)
+            self._resume_source_id = GLib.timeout_add(self.resume_delay_ms, self._recover_after_resume)
 
     def _recover_after_resume(self) -> bool:
         self._resume_source_id = None
@@ -452,45 +583,55 @@ class LGRGBService(dbus.service.Object):
         self._accessories.sync_all_rgb(self.power, *rgb)
 
     def _apply_keyboard_state(self, force: bool = False) -> None:
-        """Apply current independent or synced lighting state to the QMK keyboard."""
+        """Apply current independent or synced lighting state to external QMK and/or internal laptop keyboard."""
         eff_hue = self.hue if self.sync_keyboard else self.kbd_hue
         eff_sat = self.saturation if self.sync_keyboard else self.kbd_saturation
         rgb = self._hsv_to_rgb_tuple(eff_hue, eff_sat, self.kbd_brightness)
         self.kbd_hex_color = f"{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+        errors: list[str] = []
 
-        try:
-            self._kbd_dev.open()
-            if not self.kbd_power:
-                self._kbd_dev.set_off()
+        # 1. External QMK / VIA / Vial / SignalRGB keyboard
+        if self.kbd_target in ("external", "both"):
+            try:
+                self._kbd_dev.open()
+                if not self.kbd_power:
+                    self._kbd_dev.set_off()
+                    self._kbd_solid_active = False
+                elif self.sync_keyboard or self.kbd_effect == 1:
+                    self._kbd_dev.set_hsv(
+                        eff_hue,
+                        lg_rgb.log_saturation(eff_sat),
+                        self.kbd_brightness,
+                        ensure_solid=(force or not self._kbd_solid_active),
+                    )
+                    self._kbd_solid_active = True
+                else:
+                    self._kbd_solid_active = False
+                    self._kbd_dev.set_effect(self.kbd_effect, speed_0_1=self.kbd_speed)
+                    self._kbd_dev.set_hsv(
+                        eff_hue,
+                        lg_rgb.log_saturation(eff_sat),
+                        self.kbd_brightness,
+                        ensure_solid=False,
+                    )
+            except PermissionError as e:
+                errors.append(f"Keyboard permission denied ({e.filename}). Install udev/70-monitor-rgb.rules.")
                 self._kbd_solid_active = False
-            elif self.sync_keyboard or self.kbd_effect == 1:
-                self._kbd_dev.set_hsv(
-                    eff_hue,
-                    lg_rgb.log_saturation(eff_sat),
-                    self.kbd_brightness,
-                    ensure_solid=(force or not self._kbd_solid_active),
-                )
-                self._kbd_solid_active = True
-            else:
-                # Standalone hardware animation mode (effect_id != 1)
+            except FileNotFoundError:
                 self._kbd_solid_active = False
-                self._kbd_dev.set_effect(self.kbd_effect, speed_0_1=self.kbd_speed)
-                self._kbd_dev.set_hsv(
-                    eff_hue,
-                    lg_rgb.log_saturation(eff_sat),
-                    self.kbd_brightness,
-                    ensure_solid=False,
-                )
-            self.kbd_error = ""
-        except PermissionError as e:
-            self.kbd_error = f"Keyboard permission denied ({e.filename}). Install udev/70-monitor-rgb.rules."
-            self._kbd_solid_active = False
-        except FileNotFoundError:
-            self.kbd_error = ""
-            self._kbd_solid_active = False
-        except Exception as e:
-            self.kbd_error = f"Keyboard: {e}"
-            self._kbd_solid_active = False
+            except Exception as e:
+                errors.append(f"Keyboard: {e}")
+                self._kbd_solid_active = False
+
+        # 2. Internal laptop keyboard backlight (strictly gated on lid being open)
+        if self.kbd_target in ("internal", "both"):
+            if laptop_kbd.is_lid_open():
+                target_ratio = self.kbd_brightness if self.kbd_power else 0.0
+                ok, err = self._laptop_kbd.set_brightness(target_ratio, require_lid_open=True)
+                if not ok and err and "Lid" not in err and "No internal" not in err:
+                    errors.append(err)
+
+        self.kbd_error = " | ".join(errors)
 
     def _stop_fade_timer(self) -> None:
         if self._fade_source_id is not None:
@@ -725,6 +866,11 @@ class LGRGBService(dbus.service.Object):
                     for sid, sc in self.scenes.items()
                 ],
                 "accessories": self._accessories.list_accessories(),
+                "kbd_target": self.kbd_target,
+                "internal_kbd_present": self._laptop_kbd.is_available(),
+                "lid_open": laptop_kbd.is_lid_open(),
+                "schedule_enabled": bool(self.schedule.get("enabled", False)),
+                "schedule_summary": schedule_solar.evaluate_schedule(self.schedule)["summary"] if self.schedule.get("enabled", False) else "",
                 "kbd_power": self.kbd_power,
                 "sync_keyboard": self.sync_keyboard,
                 "kbd_present": kbd_present,
@@ -788,6 +934,9 @@ class LGRGBService(dbus.service.Object):
             for m in self._monitors_cache:
                 if m.get("id") == mid and pname == "brightness":
                     m["brightness"] = ival
+
+        if pname == "brightness":
+            self._schedule_manual_override = True
 
         return monitor_control.set_monitor_property(mid, pname, ival)
 
@@ -940,6 +1089,97 @@ class LGRGBService(dbus.service.Object):
         if ok:
             self._schedule_save_state()
         return "" if ok else f"Unknown accessory: {acc_id}"
+
+    # ------------------------------------------------------------------
+    # D-Bus Methods: Keyboard Target, Config GUI, LAN Discovery & TVs
+    # ------------------------------------------------------------------
+
+    @dbus.service.method(IFACE_NAME, in_signature="s", out_signature="s")
+    def SetKeyboardTarget(self, target: str) -> str:
+        t = str(target).strip().lower()
+        if t not in ("external", "internal", "both"):
+            return f"Invalid keyboard target: {t}"
+        self.kbd_target = t
+        self._apply_keyboard_state(force=True)
+        self._schedule_save_state()
+        return self._combined_error()
+
+    @dbus.service.method(IFACE_NAME, in_signature="", out_signature="s")
+    def GetConfigJson(self) -> str:
+        ev = schedule_solar.evaluate_schedule(self.schedule)
+        return json.dumps(
+            {
+                "kbd_target": self.kbd_target,
+                "internal_kbd_present": self._laptop_kbd.is_available(),
+                "lid_open": laptop_kbd.is_lid_open(),
+                "auto_off_on_lock": self.auto_off_on_lock,
+                "ambient_fps": self.ambient_fps,
+                "resume_delay_ms": self.resume_delay_ms,
+                "schedule": self.schedule,
+                "schedule_summary": ev["summary"],
+                "accessories": accessories.load_raw_config(),
+                "tvs": tv_control.load_tv_configs(),
+            }
+        )
+
+    @dbus.service.method(IFACE_NAME, in_signature="s", out_signature="s")
+    def SaveConfigJson(self, config_json: str) -> str:
+        try:
+            cfg = json.loads(str(config_json))
+            if not isinstance(cfg, dict):
+                return "Config payload must be a JSON object"
+
+            if "kbd_target" in cfg and str(cfg["kbd_target"]) in ("external", "internal", "both"):
+                self.kbd_target = str(cfg["kbd_target"])
+            if "auto_off_on_lock" in cfg:
+                self.auto_off_on_lock = bool(cfg["auto_off_on_lock"])
+            if "ambient_fps" in cfg:
+                self.ambient_fps = max(4, min(30, int(cfg["ambient_fps"])))
+                self._ambient_sampler._fps = self.ambient_fps
+            if "resume_delay_ms" in cfg:
+                self.resume_delay_ms = max(300, min(10000, int(cfg["resume_delay_ms"])))
+
+            if isinstance(cfg.get("schedule"), dict):
+                merged = dict(schedule_solar.DEFAULT_SCHEDULE)
+                merged.update(cfg["schedule"])
+                self.schedule = merged
+                self._schedule_last_bri = None
+                self._schedule_manual_override = False
+
+            if isinstance(cfg.get("accessories"), list):
+                accessories.save_raw_config(cfg["accessories"])
+                self._accessories.reload()
+
+            if isinstance(cfg.get("tvs"), list):
+                tv_control.save_tv_configs(cfg["tvs"])
+                self._trigger_monitors_refresh()
+
+            self._apply_keyboard_state(force=True)
+            self._schedule_save_state()
+            if self.schedule.get("enabled", False):
+                self._schedule_tick()
+            return ""
+        except Exception as exc:
+            return str(exc)
+
+    @dbus.service.method(IFACE_NAME, in_signature="", out_signature="s")
+    def DiscoverLanDevicesJson(self) -> str:
+        try:
+            return json.dumps(accessories.discover_lan_devices())
+        except Exception:
+            return "[]"
+
+    @dbus.service.method(IFACE_NAME, in_signature="ss", out_signature="s")
+    def PairTV(self, kind: str, ip: str) -> str:
+        k = str(kind).strip().lower()
+        addr = str(ip).strip()
+        if not addr:
+            return "TV IP address is required"
+        try:
+            tv = tv_control.LGWebOSTV(addr) if k == "lg_webos" else tv_control.SamsungTizenTV(addr)
+            return tv.pair()
+        except Exception as exc:
+            return f"TV pairing failed: {exc}"
 
 
 def main() -> None:

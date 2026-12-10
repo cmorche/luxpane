@@ -35,6 +35,7 @@ import sys
 
 import gigabyte_m27q
 import lg_monitor_ddc
+import tv_control
 
 STANDARD_INPUTS = [
     {"code": 0x0F, "label": "DP 1"},
@@ -621,6 +622,26 @@ def discover_monitors(include_internal: bool = False) -> list[dict]:
         elif not gnome_displays and (include_internal or not primary):
             primary.extend(_discover_sysfs_backlights())
 
+    # Configured LG webOS / Samsung Smart TVs used as monitors over LAN
+    for tv in tv_control.load_tv_configs():
+        ip = str(tv.get("host") or tv.get("ip") or "").strip()
+        kind = str(tv.get("type", "lg_webos")).strip().lower()
+        if not ip:
+            continue
+        primary.append(
+            {
+                "id": str(tv.get("id") or f"tv:{kind}:{ip}"),
+                "name": str(tv.get("name") or f"{'LG webOS TV' if kind == 'lg_webos' else 'Samsung TV'} ({ip})"),
+                "backend": "smart_tv",
+                "backend_label": f"{kind} ({ip})",
+                "tv_type": kind,
+                "tv_ip": ip,
+                "smartthings_token": str(tv.get("smartthings_token", "")),
+                "device_id": str(tv.get("device_id", "")),
+                "is_internal": False,
+            }
+        )
+
     return primary
 
 
@@ -645,6 +666,26 @@ def get_all_monitors_state(include_internal: bool = False, brightness_only: bool
             st = _read_gnome_state()
         elif backend == "sysfs_backlight":
             st = _read_sysfs_backlight_state(m["sysfs_path"])
+        elif backend == "smart_tv":
+            st = {
+                "brightness": 50,
+                "contrast": -1,
+                "volume": -1,
+                "muted": None,
+                "input": -1,
+                "color_preset": -1,
+                "hours": -1,
+                "supports_contrast": False,
+                "supports_volume": False,
+                "supports_mute": False,
+                "supports_input": False,
+                "supports_color_preset": False,
+                "supports_standby": True,
+                "supports_kvm": False,
+                "inputs": [],
+                "color_presets": [],
+                "error": "",
+            }
         else:
             st = {"error": f"Unknown backend {backend}"}
 
@@ -736,6 +777,33 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
         if prop == "brightness":
             return _set_sysfs_backlight(target["backlight_name"], target["sysfs_path"], value)
         return f"Backend sysfs_backlight only supports 'brightness' (requested '{prop}')"
+
+    if backend == "smart_tv":
+        try:
+            if target.get("tv_type") == "lg_webos":
+                tv = tv_control.LGWebOSTV(target["tv_ip"], target["name"])
+                if prop == "brightness":
+                    tv.set_brightness(value)
+                    return ""
+                if prop == "standby":
+                    tv.set_screen_power(False)
+                    return ""
+            else:
+                tv = tv_control.SamsungTizenTV(
+                    target["tv_ip"],
+                    target["name"],
+                    smartthings_token=target.get("smartthings_token", ""),
+                    device_id=target.get("device_id", ""),
+                )
+                if prop == "brightness":
+                    tv.set_brightness(value)
+                    return ""
+                if prop == "standby":
+                    tv.send_key("KEY_POWER")
+                    return ""
+            return f"Unsupported property '{prop}' for Smart TV"
+        except Exception as e:
+            return str(e)
 
     return f"Unknown backend '{backend}'"
 

@@ -452,6 +452,10 @@ class ControlPanelWindow(QWidget):
         self._lock_auto_chk.toggled.connect(self._on_lock_auto_toggled)
         root.addWidget(self._lock_auto_chk)
 
+        cfg_btn = QPushButton("Settings (HA / Schedule / TV / LAN)")
+        cfg_btn.clicked.connect(self._open_settings)
+        root.addWidget(cfg_btn)
+
         # Error label
         self._err_lbl = QLabel("")
         self._err_lbl.setProperty("error", True)
@@ -494,6 +498,14 @@ class ControlPanelWindow(QWidget):
             return
         try:
             self._iface().SetAutoOffOnLock(bool(checked))
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _open_settings(self) -> None:
+        import subprocess
+        cfg_script = Path(__file__).resolve().parent / "luxpane_config_ui.py"
+        try:
+            subprocess.Popen([sys.executable, str(cfg_script)])
         except Exception as e:
             self._set_error(str(e))
 
@@ -598,7 +610,8 @@ class ControlPanelWindow(QWidget):
     def refresh_all(self) -> None:
         self.refresh_rgb_state()
         self.refresh_monitors(force=True)
-        QTimer.singleShot(450, lambda: self.refresh_monitors(force=False))
+        QTimer.singleShot(750, lambda: self.refresh_monitors(force=False))
+        QTimer.singleShot(1800, lambda: self.refresh_monitors(force=False))
 
     def refresh_rgb_state(self) -> None:
         try:

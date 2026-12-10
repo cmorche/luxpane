@@ -16,14 +16,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import socket
 import struct
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+import tv_control
 
 CONFIG_FILE = Path.home() / ".config" / "luxpane" / "accessories.json"
 
@@ -300,6 +305,50 @@ class HomeAssistantMqttTarget(AccessoryTarget):
                     raise
 
 
+class HyperionTarget(AccessoryTarget):
+    """HyperHDR / Hyperion.NG / HyperK JSON-RPC HTTP light target (`POST /json-rpc`)."""
+
+    def send_state(self, power: bool, r: int, g: int, b: int, brightness: float) -> None:
+        host = str(self.cfg.get("host", "127.0.0.1")).strip()
+        port = int(self.cfg.get("port", 8090))
+        priority = int(self.cfg.get("priority", 50))
+        token = str(self.cfg.get("token", "")).strip()
+        if not host:
+            raise ValueError("HyperHDR / Hyperion host is required")
+
+        base = host if host.startswith(("http://", "https://")) else f"http://{host}:{port}"
+        endpoint = f"{base.rstrip('/')}/json-rpc"
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"token {token}"
+
+        def post_rpc(body: dict[str, Any]) -> None:
+            req = urllib.request.Request(
+                endpoint,
+                data=json.dumps(body).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                resp.read()
+
+        if not power:
+            # Release LuxPane priority so HyperHDR/Hyperion returns to capture or idle
+            post_rpc({"command": "clear", "priority": priority})
+            return
+
+        bri_pct = max(0, min(100, int(round(brightness * 100))))
+        post_rpc(
+            {
+                "command": "color",
+                "color": [int(r), int(g), int(b)],
+                "priority": priority,
+                "origin": "LuxPane",
+            }
+        )
+        post_rpc({"command": "adjustment", "adjustment": {"brightness": bri_pct}})
+
+
 def _build_target(cfg: dict[str, Any]) -> AccessoryTarget | None:
     kind = str(cfg.get("type", "")).lower().strip()
     if kind == "wled":
@@ -308,7 +357,123 @@ def _build_target(cfg: dict[str, Any]) -> AccessoryTarget | None:
         return HomeAssistantRestTarget(cfg)
     if kind in ("homeassistant_mqtt", "mqtt", "ha_mqtt"):
         return HomeAssistantMqttTarget(cfg)
+    if kind in ("hyperhdr", "hyperion", "hyperk"):
+        return HyperionTarget(cfg)
     return None
+
+
+def _probe_hyperion_endpoint(host: str, port: int) -> dict[str, Any] | None:
+    try:
+        req = urllib.request.Request(
+            f"http://{host}:{port}/json-rpc",
+            data=json.dumps({"command": "serverinfo"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=0.6) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(data, dict) and data.get("command") == "serverinfo":
+            info = data.get("info", {})
+            sw = "HyperHDR" if "hyperhdr" in json.dumps(info).lower() else "Hyperion"
+            return {
+                "id": f"hyperion_{host.replace('.', '_')}_{port}",
+                "name": f"{sw} ({host}:{port})",
+                "type": "hyperhdr",
+                "host": host,
+                "port": port,
+                "detail": "Local/LAN JSON-RPC",
+            }
+    except Exception:
+        pass
+    return None
+
+
+def discover_lan_devices() -> list[dict[str, Any]]:
+    """
+    Auto-discover HyperHDR / Hyperion / HyperK, WLED, Home Assistant, LG webOS TVs,
+    and Samsung Smart TVs locally and on the LAN.
+    """
+    found: dict[str, dict[str, Any]] = {}
+
+    # 1. Probe localhost HyperHDR / Hyperion / HyperK JSON-RPC ports
+    for port in (8090, 8092):
+        hit = _probe_hyperion_endpoint("127.0.0.1", port)
+        if hit:
+            found[hit["id"]] = hit
+
+    # 2. Avahi mDNS discovery for HyperHDR, Hyperion, HyperK, WLED, and Home Assistant
+    if shutil.which("avahi-browse"):
+        service_map = {
+            "_hyperhdr-json._tcp": ("hyperhdr", "HyperHDR"),
+            "_hyperiond-json._tcp": ("hyperhdr", "Hyperion"),
+            "_hyperk._tcp": ("hyperhdr", "HyperK"),
+            "_wled._tcp": ("wled", "WLED"),
+            "_home-assistant._tcp": ("homeassistant_rest", "Home Assistant"),
+        }
+        try:
+            proc = subprocess.run(
+                ["avahi-browse", "-a", "-t", "-r", "-p"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+            )
+            for line in proc.stdout.splitlines():
+                if not line.startswith("="):
+                    continue
+                parts = line.split(";")
+                if len(parts) < 9:
+                    continue
+                svc_name = parts[3]
+                svc_type = parts[4]
+                addr = parts[7]
+                port_str = parts[8]
+                if svc_type not in service_map or ":" in addr:
+                    continue
+                kind, label = service_map[svc_type]
+                port = int(port_str) if port_str.isdigit() else 80
+                key = f"{kind}_{addr.replace('.', '_')}_{port}"
+                if key in found:
+                    continue
+                item: dict[str, Any] = {
+                    "id": key,
+                    "name": f"{svc_name} ({addr})",
+                    "type": kind,
+                    "host": addr,
+                    "port": port,
+                    "detail": f"mDNS {label}",
+                }
+                if kind == "homeassistant_rest":
+                    item["url"] = f"http://{addr}:{port}"
+                found[key] = item
+        except Exception:
+            pass
+
+    # 3. SSDP discovery for LG webOS and Samsung Smart TVs
+    try:
+        for tv in tv_control.discover_tvs_ssdp(timeout=1.4):
+            found[tv["id"]] = tv
+    except Exception:
+        pass
+
+    return list(found.values())
+
+
+def load_raw_config(config_path: Path = CONFIG_FILE) -> list[dict[str, Any]]:
+    try:
+        if config_path.exists():
+            raw = json.loads(config_path.read_text(encoding="utf-8"))
+            items = raw.get("accessories", []) if isinstance(raw, dict) else []
+            return [x for x in items if isinstance(x, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def save_raw_config(items: list[dict[str, Any]], config_path: Path = CONFIG_FILE) -> None:
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = config_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"accessories": items}, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, config_path)
 
 
 class AccessoryManager:
