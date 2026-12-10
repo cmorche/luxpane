@@ -24,6 +24,7 @@ import secrets
 import socket
 import ssl
 import struct
+import subprocess
 import time
 import urllib.request
 from pathlib import Path
@@ -413,7 +414,115 @@ def load_tv_configs() -> list[dict[str, Any]]:
     return []
 
 
+def lookup_arp_mac(ip: str) -> str:
+    """Resolve LAN IPv4 -> MAC address from kernel neighbor/ARP table (Linux & Windows)."""
+    target = str(ip or "").strip()
+    if not target:
+        return ""
+
+    if os.name != "nt":
+        # 1. `ip neigh show <ip>` catches REACHABLE, STALE, and DELAY entries reliably
+        try:
+            proc = subprocess.run(["ip", "neigh", "show", target], capture_output=True, text=True, timeout=1.5, check=False)
+            m = re.search(r"lladdr\s+([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})", proc.stdout or "")
+            if m and m.group(1).lower() != "00:00:00:00:00:00":
+                return m.group(1).upper()
+        except Exception:
+            pass
+        # 2. Fallback to /proc/net/arp
+        try:
+            arp_text = Path("/proc/net/arp").read_text(encoding="utf-8", errors="replace")
+            for line in arp_text.splitlines()[1:]:
+                cols = line.split()
+                if len(cols) >= 4 and cols[0] == target and cols[3] != "00:00:00:00:00:00":
+                    return cols[3].upper()
+        except Exception:
+            pass
+    else:
+        try:
+            proc = subprocess.run(["arp", "-a", target], capture_output=True, text=True, timeout=1.5, check=False)
+            m = re.search(r"([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})", proc.stdout or "")
+            if m:
+                return m.group(1).replace("-", ":").upper()
+        except Exception:
+            pass
+    return ""
+
+
+def send_wake_on_lan(mac: str, ip: str = "") -> bool:
+    """Broadcast IEEE 802.3 Wake-on-LAN magic packets (3x) to global and /24 subnet broadcast."""
+    clean = re.sub(r"[^0-9A-Fa-f]", "", str(mac or ""))
+    if len(clean) != 12:
+        return False
+    magic = (b"\xff" * 6) + (bytes.fromhex(clean) * 16)
+    bcasts = ["255.255.255.255"]
+    parts = str(ip or "").strip().split(".")
+    if len(parts) == 4 and all(p.isdigit() for p in parts):
+        sub = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
+        if sub not in bcasts:
+            bcasts.append(sub)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            for _ in range(3):
+                for bcast in bcasts:
+                    s.sendto(magic, (bcast, 9))
+                    s.sendto(magic, (bcast, 7))
+                time.sleep(0.06)
+        return True
+    except Exception:
+        return False
+
+
+def wake_tv_wol(ip: str, mac: str = "", try_ssap_screen_on: bool = True) -> tuple[bool, str]:
+    """Wake an LG webOS / Smart TV using its saved or ARP-resolved MAC address."""
+    addr = str(ip or "").strip()
+    resolved_mac = str(mac or "").strip().upper()
+    tvs = load_tv_configs()
+
+    if not resolved_mac and addr:
+        for t in tvs:
+            if str(t.get("host") or t.get("ip") or "").strip() == addr and t.get("mac"):
+                resolved_mac = str(t["mac"]).strip().upper()
+                break
+
+    if not resolved_mac and addr:
+        resolved_mac = lookup_arp_mac(addr)
+        if resolved_mac:
+            updated = False
+            for t in tvs:
+                if str(t.get("host") or t.get("ip") or "").strip() == addr and not t.get("mac"):
+                    t["mac"] = resolved_mac
+                    updated = True
+            if updated:
+                try:
+                    save_tv_configs(tvs)
+                except Exception:
+                    pass
+
+    if not resolved_mac:
+        return False, f"No MAC address found in ARP cache or tvs.json for {addr}. Turn TV on once so LuxPane can learn its MAC."
+
+    ok = send_wake_on_lan(resolved_mac, addr)
+    if not ok:
+        return False, f"Failed to broadcast WoL packet to {resolved_mac}"
+
+    if try_ssap_screen_on and addr:
+        try:
+            LGWebOSTV(addr).set_screen_power(True)
+        except Exception:
+            pass
+    return True, f"Sent Wake-on-LAN magic packet to {resolved_mac} ({addr})"
+
+
 def save_tv_configs(tvs: list[dict[str, Any]]) -> None:
+    for t in tvs:
+        if isinstance(t, dict) and not t.get("mac"):
+            ip = str(t.get("host") or t.get("ip") or "").strip()
+            if ip:
+                mac = lookup_arp_mac(ip)
+                if mac:
+                    t["mac"] = mac
     TV_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = TV_CONFIG_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"tvs": tvs}, indent=2) + "\n", encoding="utf-8")

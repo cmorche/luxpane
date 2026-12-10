@@ -542,6 +542,9 @@ class WinSettingsDialog(QWidget):
         t1.clicked.connect(self._add_tv)
         t2 = QPushButton("Pair TV")
         t2.clicked.connect(self._pair_tv)
+        t_wol = QPushButton("Wake TV (WoL)")
+        t_wol.setToolTip("Send Wake-on-LAN magic packet to the TV's MAC address (resolved from IP/ARP)")
+        t_wol.clicked.connect(self._wake_tv)
         t_svc = QPushButton("Open LG Service Menu")
         t_svc.setToolTip("Open LG webOS InStart Service Menu over LAN via SSAP (default PIN: 0413)")
         t_svc.clicked.connect(self._open_lg_service_menu)
@@ -549,6 +552,7 @@ class WinSettingsDialog(QWidget):
         t3.clicked.connect(self._rm_tv)
         tb.addWidget(t1)
         tb.addWidget(t2)
+        tb.addWidget(t_wol)
         tb.addWidget(t_svc)
         tb.addWidget(t3)
         tb.addStretch(1)
@@ -719,7 +723,8 @@ class WinSettingsDialog(QWidget):
             self._acc_list.addItem(f"{a.get('name', a.get('id'))} [{a.get('type')}] - {a.get('host') or a.get('url', '')}")
         self._tv_list.clear()
         for t in self._tvs:
-            self._tv_list.addItem(f"{t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host', '')}")
+            mac_s = f" [MAC: {t['mac']}]" if t.get("mac") else ""
+            self._tv_list.addItem(f"{t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host', '')}{mac_s}")
 
     def _scan_lan(self) -> None:
         self._status_lbl.setText("Scanning LAN...")
@@ -874,6 +879,24 @@ class WinSettingsDialog(QWidget):
             except Exception as exc:
                 self.status_sig.emit(f"TV error: {exc}")
         threading.Thread(target=worker, daemon=True).start()
+
+    def _wake_tv(self) -> None:
+        ip = self._tv_ip.text().strip()
+        mac = ""
+        row = self._tv_list.currentRow()
+        if not ip and 0 <= row < len(self._tvs):
+            ip = str(self._tvs[row].get("host", ""))
+            mac = str(self._tvs[row].get("mac", ""))
+        elif 0 <= row < len(self._tvs) and str(self._tvs[row].get("host", "")) == ip:
+            mac = str(self._tvs[row].get("mac", ""))
+        if not ip:
+            self._status_lbl.setText("Enter or select a TV IP first")
+            return
+        self._status_lbl.setText(f"Sending Wake-on-LAN packet for {ip}...")
+        threading.Thread(
+            target=lambda: self.status_sig.emit(tv_control.wake_tv_wol(ip, mac, try_ssap_screen_on=True)[1]),
+            daemon=True,
+        ).start()
 
     def _open_lg_service_menu(self) -> None:
         ip = self._tv_ip.text().strip()

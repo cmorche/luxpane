@@ -286,7 +286,12 @@ def set_windows_display_power(display: dict[str, Any], on: bool) -> str:
     if backend == "smart_tv":
         try:
             if display.get("tv_type") == "lg_webos":
-                tv_control.LGWebOSTV(display["tv_ip"], display["name"]).set_screen_power(bool(on))
+                if on:
+                    ok, _msg = tv_control.wake_tv_wol(display["tv_ip"], str(display.get("mac", "")), try_ssap_screen_on=True)
+                    if not ok:
+                        tv_control.LGWebOSTV(display["tv_ip"], display["name"]).set_screen_power(True)
+                else:
+                    tv_control.LGWebOSTV(display["tv_ip"], display["name"]).set_screen_power(False)
             else:
                 tv_control.SamsungTizenTV(display["tv_ip"], display["name"]).send_key("KEY_POWER")
             return ""

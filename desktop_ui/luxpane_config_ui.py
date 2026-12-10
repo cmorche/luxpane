@@ -350,6 +350,9 @@ class LuxPaneConfigWindow(QWidget):
         add_tv_btn.clicked.connect(self._add_tv)
         pair_tv_btn = QPushButton("Pair TV (Accept on Screen)")
         pair_tv_btn.clicked.connect(self._pair_tv)
+        wake_tv_btn = QPushButton("Wake TV (WoL)")
+        wake_tv_btn.setToolTip("Send Wake-on-LAN magic packet to the TV's MAC address (resolved from IP/ARP)")
+        wake_tv_btn.clicked.connect(self._wake_tv)
         svc_tv_btn = QPushButton("Open LG Service Menu")
         svc_tv_btn.setToolTip("Open LG webOS InStart Service Menu over LAN via SSAP (default PIN: 0413)")
         svc_tv_btn.clicked.connect(self._open_lg_service_menu)
@@ -357,6 +360,7 @@ class LuxPaneConfigWindow(QWidget):
         rm_tv_btn.clicked.connect(self._remove_tv)
         tb.addWidget(add_tv_btn)
         tb.addWidget(pair_tv_btn)
+        tb.addWidget(wake_tv_btn)
         tb.addWidget(svc_tv_btn)
         tb.addWidget(rm_tv_btn)
         tb.addStretch(1)
@@ -575,7 +579,8 @@ class LuxPaneConfigWindow(QWidget):
 
         self._tv_list.clear()
         for t in self._tvs:
-            self._tv_list.addItem(f"{t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host') or t.get('ip', '')}")
+            mac_s = f" [MAC: {t['mac']}]" if t.get("mac") else ""
+            self._tv_list.addItem(f"{t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host') or t.get('ip', '')}{mac_s}")
 
         self._rule_list.clear()
         for r in self._rules:
@@ -840,6 +845,31 @@ class LuxPaneConfigWindow(QWidget):
                 bus = dbus.SessionBus()
                 iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
                 res = str(iface.PairTV(kind, ip))
+            except Exception as exc:
+                res = str(exc)
+            self.pair_done.emit(res)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _wake_tv(self) -> None:
+        ip = self._tv_ip.text().strip()
+        mac = ""
+        row = self._tv_list.currentRow()
+        if not ip and 0 <= row < len(self._tvs):
+            ip = str(self._tvs[row].get("host") or self._tvs[row].get("ip") or "")
+            mac = str(self._tvs[row].get("mac", ""))
+        elif 0 <= row < len(self._tvs) and str(self._tvs[row].get("host", "")) == ip:
+            mac = str(self._tvs[row].get("mac", ""))
+        if not ip:
+            self._status_lbl.setText("Enter or select a TV IP first")
+            return
+        self._status_lbl.setText(f"Sending Wake-on-LAN magic packet for {ip}...")
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                res = str(iface.WakeTV(ip, mac))
             except Exception as exc:
                 res = str(exc)
             self.pair_done.emit(res)

@@ -48,6 +48,10 @@ def main() -> int:
     p_bri.add_argument("value", help="Relative delta (+5, -5) or absolute percentage (0..100)")
     p_bri.add_argument("--no-osd", action="store_true", help="Suppress desktop brightness OSD")
 
+    p_wtv = sub.add_parser("wake-tv", help="Wake a configured Smart TV via Wake-on-LAN (resolves MAC from IP/ARP)")
+    p_wtv.add_argument("ip", help="TV LAN IP address (e.g. 192.168.68.70)")
+    p_wtv.add_argument("--mac", default="", help="Optional MAC address override (AA:BB:CC:DD:EE:FF)")
+
     sub.add_parser("accessories", help="List configured WLED / Home Assistant accessories")
     sub.add_parser("reload-accessories", help="Reload ~/.config/luxpane/accessories.json")
 
@@ -96,6 +100,9 @@ def main() -> int:
         else:
             res = json.loads(str(iface.SetAllMonitorsBrightness(int(raw), show_osd)))
         print(json.dumps(res, indent=2))
+        return 0
+    if args.cmd == "wake-tv":
+        print(str(iface.WakeTV(args.ip, args.mac)))
         return 0
     if args.cmd == "accessories":
         print(json.dumps(json.loads(str(iface.GetAccessoriesJson())), indent=2))

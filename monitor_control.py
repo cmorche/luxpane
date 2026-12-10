@@ -810,7 +810,12 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
                     tv.set_brightness(value)
                     return ""
                 if prop == "power":
-                    tv.set_screen_power(bool(value))
+                    if value:
+                        ok, _msg = tv_control.wake_tv_wol(target["tv_ip"], str(target.get("mac", "")), try_ssap_screen_on=True)
+                        if not ok:
+                            tv.set_screen_power(True)
+                    else:
+                        tv.set_screen_power(False)
                     return ""
                 if prop == "standby":
                     tv.set_screen_power(False)
