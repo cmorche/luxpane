@@ -20,7 +20,13 @@ Native Windows 10 / Windows 11 system tray application that brings LuxPane's sin
   - **NOAA Sunrise/Sunset** or **Custom HH:MM** display dimming schedule.
   - **Auto-Off LEDs on Lock (`Win+L`)** via Windows `WTSRegisterSessionNotification` (`WM_WTSSESSION_CHANGE`).
 
-## Quick Start (Python)
+## Download Compiled Windows Installer
+
+Download the prebuilt Windows 10/11 (x64) installer **`LuxPane-Setup.exe`** (or portable **`LuxPane.exe`**) directly from:
+- **GitHub Releases:** https://github.com/cmorche/luxpane/releases/latest
+- **16bit.io Mirror:** https://16bit.io/downloads/LuxPane-Setup.exe
+
+## Quick Start (From Source)
 
 ```powershell
 cd luxpane

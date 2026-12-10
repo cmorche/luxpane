@@ -3,6 +3,7 @@
 A unified, single-pane Linux desktop lighting and display brightness suite featuring zero-dependency hardware drivers, a session D-Bus daemon, native panel widgets for **KDE Plasma 6**, **GNOME Shell**, **Hyprland / Sway / Niri (Waybar)**, and **XFCE / Cinnamon / COSMIC / i3 (System Tray)**, plus **OpenRGB** and **SignalRGB** implementations.
 
 - **Live Interactive Widget Demo (GitHub Pages):** https://cmorche.github.io/luxpane/
+- **Windows Setup Binary (`LuxPane-Setup.exe`):** https://github.com/cmorche/luxpane/releases/latest
 - **Full Write-Up & Downloads:** https://16bit.io/luxpane
 - **Repository:** https://github.com/cmorche/luxpane
 
@@ -63,15 +64,21 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
 |-- monitor_control.py      # Unified multi-backend display brightness & DDC/CI engine
 |-- lg_monitor_ddc.py       # LG USB HID-to-I2C DDC/CI bridge CLI & driver
 |-- gigabyte_m27q.py        # Gigabyte USB Billboard control-transfer CLI & driver
-|-- accessories.py          # Async WLED, Home Assistant REST, and MQTT 3.1.1 accessory driver
+|-- accessories.py          # Async WLED, Home Assistant REST/MQTT, HyperHDR, and Hue driver
 |-- accessories.example.json# Sample ~/.config/luxpane/accessories.json configuration
+|-- philips_hue.py          # Philips Hue Bridge pairing & CLIP v2 Zone/Room RGB controller
+|-- tv_control.py           # LG webOS SSAP & Samsung Tizen Smart TV WebSocket controller
+|-- laptop_kbd.py           # Lid-aware internal laptop keyboard backlight (UPower/sysfs)
+|-- schedule_solar.py       # Pure-Python NOAA sunrise/sunset & custom-time dimming scheduler
+|-- luxpane_paths.py        # Cross-platform config path helper (Linux ~/.config & Windows %APPDATA%)
 |-- ambient_wayland.py      # XDG ScreenCast Portal + GStreamer PipeWire ambient color engine
 |-- luxpane_cli.py          # D-Bus CLI for hotkeys (scenes, ambient mode, lock auto-off)
 |-- lg_rgb_daemon.py        # Session D-Bus service (com.local.LGUltraGearRGB)
 |-- plasmoid/               # KDE Plasma 6 single-pane panel applet
 |-- gnome-extension/        # GNOME Shell 45-48+ top-bar extension
 |-- waybar/                 # Waybar custom module & Hyprland/Sway window rules
-|-- desktop_ui/             # Universal PyQt6 floating popover & system tray applet
+|-- desktop_ui/             # Universal PyQt6 popover, system tray, and Settings GUI
+|-- windows/                # Windows 10/11 Twinkle Tray-style taskbar app + Inno Setup installer
 |-- openrgb/                # OpenRGB C++ controller reference implementation
 |-- signalrgb/              # SignalRGB Windows JavaScript HID plugin
 |-- udev/                   # Linux udev uaccess rules (hidraw, usb, i2c-dev)
