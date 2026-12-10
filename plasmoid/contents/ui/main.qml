@@ -65,6 +65,8 @@ PlasmoidItem {
     property bool scrollBriInFlight: false
     property int scrollBriPending: 0
     property string scrollScreenHint: ""
+    property string bridgeUrl: ""
+    property string bridgeToken: ""
     property int cmdSeq: 0
 
     readonly property var qmkEffectsModel: [
@@ -114,45 +116,23 @@ PlasmoidItem {
             var stderr = (data["stderr"] || "").trim()
             disconnectSource(sourceName)
 
+            if (sourceName.indexOf("local_bridge.json") !== -1) {
+                if (stdout.length > 0) {
+                    try {
+                        var bc = JSON.parse(stdout)
+                        if (bc && bc.url && bc.token) {
+                            root.bridgeUrl = bc.url
+                            root.bridgeToken = bc.token
+                        }
+                    } catch (e) {}
+                }
+                return
+            }
+
             if (sourceName.indexOf("GetStateJson") !== -1 && stdout.length > 0) {
                 try {
                     var wrapper = JSON.parse(stdout)
-                    var st = JSON.parse(wrapper.data[0])
-                    root.hasLgRgb = st.has_lg_rgb !== false
-                    root.kbdPresent = !!st.kbd_present
-                    if (st.kbd_name) root.kbdName = st.kbd_name
-                    root.kbdProtocol = st.kbd_protocol || ""
-                    root.kbdTarget = st.kbd_target || "external"
-                    root.internalKbdPresent = !!st.internal_kbd_present
-                    root.lidOpen = st.lid_open !== false
-
-                    if (!root.hsvInFlight && !root.hsvPending) {
-                        root.powerOn = st.power
-                        root.hue = st.hue
-                        root.saturation = st.saturation
-                        root.brightness = st.brightness
-                        root.fading = st.fading
-                        root.period = st.period
-                        root.ambientOn = !!st.ambient
-                        root.ambientAvailable = st.ambient_available !== false
-                        root.autoOffOnLock = st.auto_off_on_lock !== false
-                        root.activeScene = st.active_scene || ""
-                        if (st.scenes && st.scenes.length > 0) root.scenes = st.scenes
-                        if (st.accessories) root.accessories = st.accessories
-                        root.hexColor = st.hex || root.colorHex(st.hue, st.saturation, st.brightness)
-                    }
-                    if (!root.kbdHsvInFlight && !root.kbdHsvPending) {
-                        root.kbdPower = st.kbd_power !== undefined ? !!st.kbd_power : true
-                        root.syncKeyboard = !!st.sync_keyboard
-                        if (st.kbd_hue !== undefined) root.kbdHue = st.kbd_hue
-                        if (st.kbd_saturation !== undefined) root.kbdSaturation = st.kbd_saturation
-                        root.kbdEffect = st.kbd_effect !== undefined ? st.kbd_effect : 1
-                        root.kbdSpeed = st.kbd_speed !== undefined ? st.kbd_speed : 0.5
-                    }
-                    if (st.kbd_brightness !== undefined && !root.kbdBriInFlight && !root.kbdBriPending) {
-                        root.kbdBrightness = st.kbd_brightness
-                    }
-                    root.errorMsg = st.error || ""
+                    root.applyStatePayload(wrapper.data[0])
                 } catch (e) {
                     root.errorMsg = "Daemon state parse error"
                 }
@@ -160,75 +140,38 @@ PlasmoidItem {
             }
 
             if (sourceName.indexOf("GetAllMonitorsJson") !== -1 && stdout.length > 0) {
-                if (!root.monDragActive) {
-                    try {
-                        var mw = JSON.parse(stdout)
-                        root.monitors = JSON.parse(mw.data[0])
-                    } catch (e) {
-                        root.monError = "Monitor list parse error"
-                    }
+                try {
+                    var mw = JSON.parse(stdout)
+                    root.applyMonitorsPayload(mw.data[0])
+                } catch (e) {
+                    root.monError = "Monitor list parse error"
                 }
                 return
             }
 
             if (sourceName.indexOf("AdjustMonitorsBrightness") !== -1 || sourceName.indexOf("AdjustAllMonitorsBrightness") !== -1) {
-                root.scrollBriInFlight = false
-                if (!root.monDragActive && stdout.length > 0) {
-                    try {
-                        var sw = JSON.parse(stdout)
-                        var sp = JSON.parse(sw.data[0])
-                        if (sp && sp.monitors && sp.monitors.length > 0) {
-                            root.monitors = sp.monitors
-                        }
-                    } catch (e) {}
+                var sData = ""
+                if (stdout.length > 0) {
+                    try { sData = JSON.parse(stdout).data[0] } catch (e) {}
                 }
-                if (root.scrollBriPending !== 0) {
-                    scrollFlushTimer.restart()
-                }
+                root.handleRpcReply("AdjustMonitorsBrightness", sData, stderr)
                 return
             }
 
-            if (stderr.length > 0) {
-                if (sourceName.indexOf("SetMonitorProperty") !== -1) {
-                    root.monError = stderr
-                } else {
-                    root.errorMsg = stderr
-                }
-            } else if (stdout.length > 0 && sourceName.indexOf("busctl") !== -1) {
+            var methodTag = ""
+            if (sourceName.indexOf("SetMonitorProperty") !== -1) methodTag = "SetMonitorProperty"
+            else if (sourceName.indexOf("SetHSV ") !== -1) methodTag = "SetHSV"
+            else if (sourceName.indexOf("SetKeyboardHSV") !== -1) methodTag = "SetKeyboardHSV"
+            else if (sourceName.indexOf("SetKeyboardBrightness") !== -1) methodTag = "SetKeyboardBrightness"
+
+            var outData = ""
+            if (stderr.length === 0 && stdout.length > 0 && sourceName.indexOf("busctl") !== -1) {
                 try {
                     var res = JSON.parse(stdout)
-                    var err = (res.data && res.data[0]) ? res.data[0] : ""
-                    if (sourceName.indexOf("SetMonitorProperty") !== -1) {
-                        root.monError = err
-                    } else {
-                        root.errorMsg = err
-                    }
+                    outData = (res.data && res.data[0]) ? res.data[0] : ""
                 } catch (e) {}
             }
-
-            if (sourceName.indexOf("SetHSV ") !== -1) {
-                root.hsvInFlight = false
-                if (root.hsvPending) {
-                    root.hsvPending = false
-                    root.flushHSV()
-                }
-            }
-
-            if (sourceName.indexOf("SetKeyboardHSV") !== -1) {
-                root.kbdHsvInFlight = false
-                if (root.kbdHsvPending) {
-                    root.kbdHsvPending = false
-                    root.flushKeyboardHSV()
-                }
-            }
-
-            if (sourceName.indexOf("SetKeyboardBrightness") !== -1) {
-                root.kbdBriInFlight = false
-                if (root.kbdBriPending) {
-                    root.kbdBriPending = false
-                    root.flushKeyboardBrightness()
-                }
-            }
+            root.handleRpcReply(methodTag, outData, stderr)
         }
 
         function run(cmd) {
@@ -237,16 +180,155 @@ PlasmoidItem {
         }
     }
 
+    function applyStatePayload(rawJson) {
+        try {
+            var st = JSON.parse(rawJson)
+            root.hasLgRgb = st.has_lg_rgb !== false
+            root.kbdPresent = !!st.kbd_present
+            if (st.kbd_name) root.kbdName = st.kbd_name
+            root.kbdProtocol = st.kbd_protocol || ""
+            root.kbdTarget = st.kbd_target || "external"
+            root.internalKbdPresent = !!st.internal_kbd_present
+            root.lidOpen = st.lid_open !== false
+
+            if (!root.hsvInFlight && !root.hsvPending) {
+                root.powerOn = st.power
+                root.hue = st.hue
+                root.saturation = st.saturation
+                root.brightness = st.brightness
+                root.fading = st.fading
+                root.period = st.period
+                root.ambientOn = !!st.ambient
+                root.ambientAvailable = st.ambient_available !== false
+                root.autoOffOnLock = st.auto_off_on_lock !== false
+                root.activeScene = st.active_scene || ""
+                if (st.scenes && st.scenes.length > 0) root.scenes = st.scenes
+                if (st.accessories) root.accessories = st.accessories
+                root.hexColor = st.hex || root.colorHex(st.hue, st.saturation, st.brightness)
+            }
+            if (!root.kbdHsvInFlight && !root.kbdHsvPending) {
+                root.kbdPower = st.kbd_power !== undefined ? !!st.kbd_power : true
+                root.syncKeyboard = !!st.sync_keyboard
+                if (st.kbd_hue !== undefined) root.kbdHue = st.kbd_hue
+                if (st.kbd_saturation !== undefined) root.kbdSaturation = st.kbd_saturation
+                root.kbdEffect = st.kbd_effect !== undefined ? st.kbd_effect : 1
+                root.kbdSpeed = st.kbd_speed !== undefined ? st.kbd_speed : 0.5
+            }
+            if (st.kbd_brightness !== undefined && !root.kbdBriInFlight && !root.kbdBriPending) {
+                root.kbdBrightness = st.kbd_brightness
+            }
+            root.errorMsg = st.error || ""
+        } catch (e) {
+            root.errorMsg = "Daemon state parse error"
+        }
+    }
+
+    function applyMonitorsPayload(rawJson) {
+        if (!root.monDragActive) {
+            try {
+                root.monitors = JSON.parse(rawJson)
+            } catch (e) {
+                root.monError = "Monitor list parse error"
+            }
+        }
+    }
+
+    function handleRpcReply(method, dataStr, errStr) {
+        if (method === "GetStateJson") {
+            if (dataStr && dataStr.length > 0) root.applyStatePayload(dataStr)
+            return
+        }
+        if (method === "GetAllMonitorsJson") {
+            if (dataStr && dataStr.length > 0) root.applyMonitorsPayload(dataStr)
+            return
+        }
+        if (method === "AdjustMonitorsBrightness" || method === "AdjustAllMonitorsBrightness") {
+            root.scrollBriInFlight = false
+            if (!root.monDragActive && dataStr && dataStr.length > 0) {
+                try {
+                    var sp = JSON.parse(dataStr)
+                    if (sp && sp.monitors && sp.monitors.length > 0) {
+                        root.monitors = sp.monitors
+                    }
+                } catch (e) {}
+            }
+            if (root.scrollBriPending !== 0) {
+                scrollFlushTimer.restart()
+            }
+            return
+        }
+
+        var msg = (errStr && errStr.length > 0) ? errStr : (dataStr || "")
+        if (method === "SetMonitorProperty") {
+            root.monError = msg
+        } else {
+            root.errorMsg = msg
+        }
+
+        if (method === "SetHSV") {
+            root.hsvInFlight = false
+            if (root.hsvPending) {
+                root.hsvPending = false
+                root.flushHSV()
+            }
+        } else if (method === "SetKeyboardHSV") {
+            root.kbdHsvInFlight = false
+            if (root.kbdHsvPending) {
+                root.kbdHsvPending = false
+                root.flushKeyboardHSV()
+            }
+        } else if (method === "SetKeyboardBrightness") {
+            root.kbdBriInFlight = false
+            if (root.kbdBriPending) {
+                root.kbdBriPending = false
+                root.flushKeyboardBrightness()
+            }
+        }
+    }
+
+    function loadBridgeConfig() {
+        exec.run("cat \"$HOME/.config/luxpane/local_bridge.json\" 2>/dev/null || true")
+    }
+
     function dbusCall(methodAndArgs) {
         exec.run("busctl --user -j call -- com.local.LGUltraGearRGB /com/local/LGUltraGearRGB com.local.LGUltraGearRGB " + methodAndArgs)
     }
 
+    function rpcCall(method, args, fallbackBusctl) {
+        if (!root.bridgeUrl || !root.bridgeToken) {
+            dbusCall(fallbackBusctl)
+            return
+        }
+        var xhr = new XMLHttpRequest()
+        xhr.open("POST", root.bridgeUrl, true)
+        xhr.setRequestHeader("Content-Type", "application/json")
+        xhr.setRequestHeader("X-LuxPane-Token", root.bridgeToken)
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            if (xhr.status === 200) {
+                try {
+                    var payload = JSON.parse(xhr.responseText)
+                    root.handleRpcReply(method, payload.data || "", payload.error || "")
+                } catch (e) {
+                    root.handleRpcReply(method, "", "Bridge JSON parse error")
+                }
+            } else {
+                // Daemon restarted or port changed: refresh bridge config and fall back seamlessly
+                root.bridgeUrl = ""
+                root.bridgeToken = ""
+                root.loadBridgeConfig()
+                dbusCall(fallbackBusctl)
+            }
+        }
+        xhr.send(JSON.stringify({ method: method, args: args }))
+    }
+
     function refreshState() {
-        dbusCall("GetStateJson")
+        rpcCall("GetStateJson", [], "GetStateJson")
     }
 
     function refreshMonitors(force) {
-        dbusCall("GetAllMonitorsJson b " + (force ? "true" : "false"))
+        rpcCall("GetAllMonitorsJson", [!!force], "GetAllMonitorsJson b " + (force ? "true" : "false"))
     }
 
     function queueMonitorScrollDelta(stepPct, screenHint) {
@@ -266,13 +348,14 @@ PlasmoidItem {
         var delta = root.scrollBriPending
         root.scrollBriPending = 0
         root.scrollBriInFlight = true
-        dbusCall("AdjustMonitorsBrightness ibs " + delta + " true " + quoteShellArg(root.scrollScreenHint || ""))
+        var hint = root.scrollScreenHint || ""
+        rpcCall("AdjustMonitorsBrightness", [delta, true, hint], "AdjustMonitorsBrightness ibs " + delta + " true " + quoteShellArg(hint))
     }
 
     function sendPower(val) {
         root.powerOn = val
         root.hsvPending = false
-        dbusCall("SetPower b " + (val ? "true" : "false"))
+        rpcCall("SetPower", [!!val], "SetPower b " + (val ? "true" : "false"))
     }
 
     function flushHSV() {
@@ -284,24 +367,24 @@ PlasmoidItem {
             return
         }
         root.hsvInFlight = true
-        dbusCall("SetHSV ddd " + root.hue.toFixed(1) + " " + root.saturation.toFixed(3) + " " + root.brightness.toFixed(3))
+        rpcCall("SetHSV", [Number(root.hue), Number(root.saturation), Number(root.brightness)], "SetHSV ddd " + root.hue.toFixed(1) + " " + root.saturation.toFixed(3) + " " + root.brightness.toFixed(3))
     }
 
     function sendFade(enabled) {
         root.fading = enabled
         root.hsvPending = false
         if (enabled) root.powerOn = true
-        dbusCall("SetFade bdd " + (enabled ? "true" : "false") + " " + root.period.toFixed(1) + " " + root.brightness.toFixed(3))
+        rpcCall("SetFade", [!!enabled, Number(root.period), Number(root.brightness)], "SetFade bdd " + (enabled ? "true" : "false") + " " + root.period.toFixed(1) + " " + root.brightness.toFixed(3))
     }
 
     function sendKeyboardPower(enabled) {
         root.kbdPower = enabled
-        dbusCall("SetKeyboardPower b " + (enabled ? "true" : "false"))
+        rpcCall("SetKeyboardPower", [!!enabled], "SetKeyboardPower b " + (enabled ? "true" : "false"))
     }
 
     function sendKeyboardTarget(target) {
         root.kbdTarget = target
-        dbusCall("SetKeyboardTarget s " + quoteShellArg(target))
+        rpcCall("SetKeyboardTarget", [String(target)], "SetKeyboardTarget s " + quoteShellArg(target))
     }
 
     function openSettingsGui() {
@@ -311,7 +394,7 @@ PlasmoidItem {
 
     function sendKeyboardSync(enabled) {
         root.syncKeyboard = enabled
-        dbusCall("SetKeyboardSync b " + (enabled ? "true" : "false"))
+        rpcCall("SetKeyboardSync", [!!enabled], "SetKeyboardSync b " + (enabled ? "true" : "false"))
     }
 
     function flushKeyboardHSV() {
@@ -322,7 +405,7 @@ PlasmoidItem {
             return
         }
         root.kbdHsvInFlight = true
-        dbusCall("SetKeyboardHSV ddd " + root.kbdHue.toFixed(1) + " " + root.kbdSaturation.toFixed(3) + " " + root.kbdBrightness.toFixed(3))
+        rpcCall("SetKeyboardHSV", [Number(root.kbdHue), Number(root.kbdSaturation), Number(root.kbdBrightness)], "SetKeyboardHSV ddd " + root.kbdHue.toFixed(1) + " " + root.kbdSaturation.toFixed(3) + " " + root.kbdBrightness.toFixed(3))
     }
 
     function flushKeyboardBrightness() {
@@ -331,65 +414,65 @@ PlasmoidItem {
             return
         }
         root.kbdBriInFlight = true
-        dbusCall("SetKeyboardBrightness d " + root.kbdBrightness.toFixed(3))
+        rpcCall("SetKeyboardBrightness", [Number(root.kbdBrightness)], "SetKeyboardBrightness d " + root.kbdBrightness.toFixed(3))
     }
 
     function sendKeyboardEffect(effId, spd) {
         root.kbdEffect = effId
         root.kbdSpeed = spd
-        dbusCall("SetKeyboardEffect id " + Math.round(effId) + " " + spd.toFixed(3))
+        rpcCall("SetKeyboardEffect", [Math.round(effId), Number(spd)], "SetKeyboardEffect id " + Math.round(effId) + " " + spd.toFixed(3))
     }
 
     function saveKeyboardEeprom() {
-        dbusCall("SaveKeyboardEEPROM")
+        rpcCall("SaveKeyboardEEPROM", [], "SaveKeyboardEEPROM")
     }
 
     function sendDisplayBrightness(monId, pct) {
         root.monError = ""
-        dbusCall("SetMonitorProperty ssi " + quoteShellArg(monId) + " 'brightness' " + Math.round(pct))
+        rpcCall("SetMonitorProperty", [String(monId), "brightness", Math.round(pct)], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'brightness' " + Math.round(pct))
     }
 
     function sendDisplayPower(monId, isOn) {
         root.monError = ""
-        dbusCall("SetMonitorProperty ssi " + quoteShellArg(monId) + " 'power' " + (isOn ? 1 : 0))
+        rpcCall("SetMonitorProperty", [String(monId), "power", isOn ? 1 : 0], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'power' " + (isOn ? 1 : 0))
     }
 
     function sendAmbient(enabled) {
         root.ambientOn = enabled
         if (enabled) root.fading = false
-        dbusCall("SetAmbient b " + (enabled ? "true" : "false"))
+        rpcCall("SetAmbient", [!!enabled], "SetAmbient b " + (enabled ? "true" : "false"))
     }
 
     function sendAutoOffOnLock(enabled) {
         root.autoOffOnLock = enabled
-        dbusCall("SetAutoOffOnLock b " + (enabled ? "true" : "false"))
+        rpcCall("SetAutoOffOnLock", [!!enabled], "SetAutoOffOnLock b " + (enabled ? "true" : "false"))
     }
 
     function applyScene(sceneId) {
         root.activeScene = sceneId
-        dbusCall("ApplyScene s " + quoteShellArg(sceneId))
+        rpcCall("ApplyScene", [String(sceneId)], "ApplyScene s " + quoteShellArg(sceneId))
         asyncMonFetchTimer.restart()
         sceneRefreshTimer.restart()
     }
 
     function sendAccessoryPower(accId, enabled) {
-        dbusCall("SetAccessoryPower sb " + quoteShellArg(accId) + " " + (enabled ? "true" : "false"))
+        rpcCall("SetAccessoryPower", [String(accId), !!enabled], "SetAccessoryPower sb " + quoteShellArg(accId) + " " + (enabled ? "true" : "false"))
     }
 
     function sendAccessorySync(accId, sync) {
-        dbusCall("SetAccessorySync sb " + quoteShellArg(accId) + " " + (sync ? "true" : "false"))
+        rpcCall("SetAccessorySync", [String(accId), !!sync], "SetAccessorySync sb " + quoteShellArg(accId) + " " + (sync ? "true" : "false"))
     }
 
     function sendAccessoryBrightness(accId, bri) {
-        dbusCall("SetAccessoryBrightness sd " + quoteShellArg(accId) + " " + bri.toFixed(3))
+        rpcCall("SetAccessoryBrightness", [String(accId), Number(bri)], "SetAccessoryBrightness sd " + quoteShellArg(accId) + " " + bri.toFixed(3))
     }
 
     function sendAccessoryHSV(accId, h, s, b) {
-        dbusCall("SetAccessoryHSV sddd " + quoteShellArg(accId) + " " + h.toFixed(1) + " " + s.toFixed(3) + " " + b.toFixed(3))
+        rpcCall("SetAccessoryHSV", [String(accId), Number(h), Number(s), Number(b)], "SetAccessoryHSV sddd " + quoteShellArg(accId) + " " + h.toFixed(1) + " " + s.toFixed(3) + " " + b.toFixed(3))
     }
 
     function sendAccessoryFade(accId, enabled) {
-        dbusCall("SetAccessoryFade sb " + quoteShellArg(accId) + " " + (enabled ? "true" : "false"))
+        rpcCall("SetAccessoryFade", [String(accId), !!enabled], "SetAccessoryFade sb " + quoteShellArg(accId) + " " + (enabled ? "true" : "false"))
     }
 
     Timer {
@@ -463,8 +546,9 @@ PlasmoidItem {
         onTriggered: root.refreshState()
     }
 
-    onExpandedChanged: {
-        if (expanded) {
+    onExpandedChanged: function() {
+        if (root.expanded) {
+            if (!root.bridgeUrl) root.loadBridgeConfig()
             refreshState()
             refreshMonitors(true)
             asyncMonFetchTimer.restart()
@@ -473,6 +557,7 @@ PlasmoidItem {
     }
 
     Component.onCompleted: {
+        loadBridgeConfig()
         refreshState()
         refreshMonitors(false)
     }
@@ -875,6 +960,7 @@ PlasmoidItem {
                 }
                 PlasmaComponents.ComboBox {
                     Layout.fillWidth: true
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 10
                     model: ["External QMK", "Internal (Lid Open)", "Both"]
                     currentIndex: root.kbdTarget === "internal" ? 1 : (root.kbdTarget === "both" ? 2 : 0)
                     onActivated: function(idx) {
@@ -986,6 +1072,7 @@ PlasmoidItem {
                 PlasmaComponents.ComboBox {
                     id: kbdEffectCombo
                     Layout.fillWidth: true
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 10
                     textRole: "label"
                     model: root.qmkEffectsModel
                     currentIndex: {

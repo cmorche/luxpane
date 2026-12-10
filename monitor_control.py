@@ -25,6 +25,7 @@ Supported backends (selected automatically per monitor in capability priority or
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import glob
 import json
 import os
@@ -32,6 +33,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
+from typing import Any
 
 import gigabyte_m27q
 import lg_monitor_ddc
@@ -579,83 +583,191 @@ def _set_sysfs_backlight(backlight_name: str, sysfs_path: str, pct: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Unified Monitor Manager
+# Unified Monitor Manager (Parallel Discovery, Descriptor Cache & Persistent LG DDC)
 # ---------------------------------------------------------------------------
 
-def discover_monitors(include_internal: bool = False) -> list[dict]:
+_DESC_CACHE_LOCK = threading.Lock()
+_DESC_CACHE: dict[str, dict] = {}
+_DESC_LIST_ALL: list[dict] = []
+_DESC_LIST_EXT: list[dict] = []
+_DESC_CACHE_TS: float = 0.0
+_DESC_CACHE_TTL: float = 20.0
+
+_LG_DDC_LOCK = threading.Lock()
+_LG_DDC_HANDLE: lg_monitor_ddc.LGHidI2C | None = None
+_LG_DDC_PATH: str = ""
+
+
+def invalidate_monitor_cache() -> None:
+    """Clear cached monitor descriptors and close persistent LG DDC handle (e.g. on hot-plug/sleep)."""
+    global _DESC_CACHE_TS, _LG_DDC_HANDLE, _LG_DDC_PATH
+    with _DESC_CACHE_LOCK:
+        _DESC_CACHE.clear()
+        _DESC_LIST_ALL.clear()
+        _DESC_LIST_EXT.clear()
+        _DESC_CACHE_TS = 0.0
+    with _LG_DDC_LOCK:
+        if _LG_DDC_HANDLE is not None:
+            try:
+                _LG_DDC_HANDLE.close()
+            except Exception:
+                pass
+            _LG_DDC_HANDLE = None
+            _LG_DDC_PATH = ""
+
+
+def _run_lg_ddc(preferred_path: str, fn: Any) -> Any:
+    """Execute `fn(LGHidI2C)` using a persistent hidraw handle, auto-reopening on USB disconnect."""
+    global _LG_DDC_HANDLE, _LG_DDC_PATH
+    with _LG_DDC_LOCK:
+        for attempt in range(2):
+            try:
+                if _LG_DDC_HANDLE is None:
+                    path = preferred_path
+                    if attempt > 0 or not path or not os.path.exists(path):
+                        devs = lg_monitor_ddc.discover_lg_hid_i2c()
+                        path = devs[0]["path"] if devs else preferred_path
+                    dev = lg_monitor_ddc.LGHidI2C(path)
+                    _LG_DDC_HANDLE = dev
+                    _LG_DDC_PATH = path
+                return fn(_LG_DDC_HANDLE)
+            except Exception:
+                if _LG_DDC_HANDLE is not None:
+                    try:
+                        _LG_DDC_HANDLE.close()
+                    except Exception:
+                        pass
+                    _LG_DDC_HANDLE = None
+                    _LG_DDC_PATH = ""
+                if attempt == 1:
+                    raise
+
+
+def discover_monitors(include_internal: bool = False, force_refresh: bool = False) -> list[dict]:
     """
-    Discover all controllable monitors and deduplicate overlapping backends.
+    Discover all controllable monitors in parallel and deduplicate overlapping backends.
     Priority order per physical display: lg_usb_ddc > gigabyte_usb > ddcutil > kde_screenbrightness.
-    When a hardware backend matches a KDE display entry, KDE's human-friendly EDID label is adopted.
+    Results are cached in memory for 20s (invalidated on DisplayAdded/DisplayRemoved or force_refresh=True).
     """
-    primary: list[dict] = []
-    primary.extend(_discover_lg_usb())
-    primary.extend(_discover_gigabyte_usb())
+    global _DESC_CACHE_TS
+    now = time.monotonic()
+    with _DESC_CACHE_LOCK:
+        if not force_refresh and _DESC_CACHE_TS > 0 and (now - _DESC_CACHE_TS) < _DESC_CACHE_TTL:
+            cached = _DESC_LIST_ALL if include_internal else _DESC_LIST_EXT
+            return [dict(m) for m in cached]
 
-    for ddc_mon in _discover_ddcutil():
-        if not any(_monitors_match(ddc_mon["name"], p["name"]) for p in primary):
-            primary.append(ddc_mon)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        f_lg = pool.submit(_discover_lg_usb)
+        f_gb = pool.submit(_discover_gigabyte_usb)
+        f_ddc = pool.submit(_discover_ddcutil)
+        f_kde = pool.submit(_discover_kde_displays)
+        lg_list = f_lg.result()
+        gb_list = f_gb.result()
+        ddc_list = f_ddc.result()
+        kde_displays = f_kde.result()
 
-    kde_displays = _discover_kde_displays()
-    for kde_mon in kde_displays:
-        if kde_mon.get("is_internal") and not include_internal:
-            continue
-        matched = None
-        for p in primary:
-            if _monitors_match(kde_mon["name"], p["name"]):
-                matched = p
-                break
-        if matched is not None:
-            # Prefer KDE's EDID-derived display label if the USB descriptor was generic.
-            if len(kde_mon["name"]) > len(matched["name"]) or "Monitor" in matched["name"]:
-                matched["name"] = kde_mon["name"]
-            matched["kde_name"] = kde_mon["kde_name"]
-        else:
-            primary.append(kde_mon)
+    base_primary: list[dict] = []
+    base_primary.extend(lg_list)
+    base_primary.extend(gb_list)
+    for ddc_mon in ddc_list:
+        if not any(_monitors_match(ddc_mon["name"], p["name"]) for p in base_primary):
+            base_primary.append(ddc_mon)
 
-    # On non-KDE sessions (GNOME, Hyprland, Sway, Niri, XFCE, i3), expose GNOME or logind
-    # backlight controls when internal panels are requested or when no external DDC displays exist.
-    if not kde_displays:
-        gnome_displays = _discover_gnome_display()
-        if gnome_displays and (include_internal or not primary):
-            primary.extend(gnome_displays)
-        elif not gnome_displays and (include_internal or not primary):
-            primary.extend(_discover_sysfs_backlights())
+    def build_merged(with_internal: bool) -> list[dict]:
+        out = [dict(p) for p in base_primary]
+        for kde_mon in kde_displays:
+            if kde_mon.get("is_internal") and not with_internal:
+                continue
+            matched = None
+            for p in out:
+                if _monitors_match(kde_mon["name"], p["name"]):
+                    matched = p
+                    break
+            if matched is not None:
+                if len(kde_mon["name"]) > len(matched["name"]) or "Monitor" in matched["name"]:
+                    matched["name"] = kde_mon["name"]
+                matched["kde_name"] = kde_mon["kde_name"]
+            else:
+                out.append(dict(kde_mon))
 
-    # Configured LG webOS / Samsung Smart TVs used as monitors over LAN
-    for tv in tv_control.load_tv_configs():
-        ip = str(tv.get("host") or tv.get("ip") or "").strip()
-        kind = str(tv.get("type", "lg_webos")).strip().lower()
-        if not ip:
-            continue
-        primary.append(
-            {
-                "id": str(tv.get("id") or f"tv:{kind}:{ip}"),
-                "name": str(tv.get("name") or f"{'LG webOS TV' if kind == 'lg_webos' else 'Samsung TV'} ({ip})"),
-                "backend": "smart_tv",
-                "backend_label": f"{kind} ({ip})",
-                "tv_type": kind,
-                "tv_ip": ip,
-                "smartthings_token": str(tv.get("smartthings_token", "")),
-                "device_id": str(tv.get("device_id", "")),
-                "is_internal": False,
-            }
-        )
+        if not kde_displays:
+            gnome_displays = _discover_gnome_display()
+            if gnome_displays and (with_internal or not out):
+                out.extend(gnome_displays)
+            elif not gnome_displays and (with_internal or not out):
+                out.extend(_discover_sysfs_backlights())
 
-    return primary
+        for tv in tv_control.load_tv_configs():
+            ip = str(tv.get("host") or tv.get("ip") or "").strip()
+            kind = str(tv.get("type", "lg_webos")).strip().lower()
+            if not ip:
+                continue
+            out.append(
+                {
+                    "id": str(tv.get("id") or f"tv:{kind}:{ip}"),
+                    "name": str(tv.get("name") or f"{'LG webOS TV' if kind == 'lg_webos' else 'Samsung TV'} ({ip})"),
+                    "backend": "smart_tv",
+                    "backend_label": f"{kind} ({ip})",
+                    "tv_type": kind,
+                    "tv_ip": ip,
+                    "mac": str(tv.get("mac", "")),
+                    "smartthings_token": str(tv.get("smartthings_token", "")),
+                    "device_id": str(tv.get("device_id", "")),
+                    "is_internal": False,
+                }
+            )
+        return out
+
+    ext_list = build_merged(False)
+    all_list = build_merged(True)
+    with _DESC_CACHE_LOCK:
+        _DESC_LIST_EXT.clear()
+        _DESC_LIST_EXT.extend(ext_list)
+        _DESC_LIST_ALL.clear()
+        _DESC_LIST_ALL.extend(all_list)
+        _DESC_CACHE.clear()
+        for m in all_list:
+            _DESC_CACHE[m["id"]] = dict(m)
+        _DESC_CACHE_TS = time.monotonic()
+
+    return [dict(m) for m in (all_list if include_internal else ext_list)]
 
 
-def get_all_monitors_state(include_internal: bool = False, brightness_only: bool = False) -> list[dict]:
-    """Discover monitors and populate each monitor's live control values."""
-    monitors = discover_monitors(include_internal=include_internal)
-    results: list[dict] = []
-    for m in monitors:
+def get_all_monitors_state(include_internal: bool = False, brightness_only: bool = False, force_refresh: bool = False) -> list[dict]:
+    """Discover monitors and populate each monitor's live control values concurrently."""
+    monitors = discover_monitors(include_internal=include_internal, force_refresh=force_refresh)
+    if not monitors:
+        return []
+
+    def read_one(m: dict) -> dict:
         backend = m["backend"]
         if backend == "lg_usb_ddc":
-            # Re-resolve dynamic hidraw path in case USB re-enumerated.
-            devs = lg_monitor_ddc.discover_lg_hid_i2c()
-            path = devs[0]["path"] if devs else m["path"]
-            st = _read_lg_usb_state(path, brightness_only=brightness_only)
+            try:
+                if brightness_only:
+                    bri, _mx = _run_lg_ddc(m["path"], lambda dev: dev.get_vcp(0x10))
+                    st = {
+                        "brightness": bri,
+                        "contrast": -1,
+                        "volume": -1,
+                        "muted": None,
+                        "input": -1,
+                        "color_preset": -1,
+                        "hours": -1,
+                        "supports_contrast": False,
+                        "supports_volume": False,
+                        "supports_mute": False,
+                        "supports_input": False,
+                        "supports_color_preset": False,
+                        "supports_standby": True,
+                        "supports_kvm": False,
+                        "inputs": [],
+                        "color_presets": [],
+                        "error": "",
+                    }
+                else:
+                    st = _read_lg_usb_state(m["path"], brightness_only=False)
+            except Exception as exc:
+                st = {"error": str(exc)}
         elif backend == "gigabyte_usb":
             st = _read_gigabyte_usb_state(m["path"], brightness_only=brightness_only)
         elif backend == "ddcutil":
@@ -692,8 +804,12 @@ def get_all_monitors_state(include_internal: bool = False, brightness_only: bool
         merged = dict(m)
         merged.update(st)
         merged.setdefault("power", True)
-        results.append(merged)
-    return results
+        return merged
+
+    if len(monitors) == 1:
+        return [read_one(monitors[0])]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(monitors))) as pool:
+        return list(pool.map(read_one, monitors))
 
 
 _SAVED_PRE_OFF_BRI: dict[str, int] = {}
@@ -702,11 +818,14 @@ _SAVED_PRE_OFF_BRI: dict[str, int] = {}
 def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
     """
     Update a property ('brightness', 'contrast', 'volume', 'mute', 'input', 'color_preset',
-    'standby', 'kvm_toggle') on the monitor identified by monitor_id.
-    Returns an empty string on success or an error message string.
+    'power', 'standby', 'kvm_toggle') on the monitor identified by monitor_id.
+    Uses O(1) cached descriptors and persistent LG USB-DDC handle for low-latency slider drags.
     """
-    monitors = discover_monitors(include_internal=True)
-    target = next((m for m in monitors if m["id"] == monitor_id), None)
+    with _DESC_CACHE_LOCK:
+        target = dict(_DESC_CACHE[monitor_id]) if monitor_id in _DESC_CACHE else None
+    if target is None:
+        monitors = discover_monitors(include_internal=True, force_refresh=True)
+        target = next((m for m in monitors if m["id"] == monitor_id), None)
     if target is None:
         return f"Monitor '{monitor_id}' not found"
 
@@ -723,9 +842,7 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
 
     if backend == "lg_usb_ddc":
         try:
-            devs = lg_monitor_ddc.discover_lg_hid_i2c()
-            path = devs[0]["path"] if devs else target["path"]
-            with lg_monitor_ddc.LGHidI2C(path) as mon:
+            def do_set(mon: lg_monitor_ddc.LGHidI2C) -> str:
                 if prop == "power":
                     mon.set_vcp(0xD6, 0x01 if value else 0x04)
                 elif prop == "standby":
@@ -737,7 +854,9 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
                     mon.set_vcp(vcp_map[prop], val)
                 else:
                     return f"Unsupported property '{prop}' for LG USB-DDC"
-            return ""
+                return ""
+
+            return _run_lg_ddc(target["path"], do_set)
         except Exception as e:
             return str(e)
 

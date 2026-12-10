@@ -19,8 +19,10 @@ Key capabilities:
 from __future__ import annotations
 
 import colorsys
+import http.server
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import threading
@@ -51,6 +53,7 @@ OBJ_PATH = "/com/local/LGUltraGearRGB"
 IFACE_NAME = "com.local.LGUltraGearRGB"
 STATE_FILE = Path.home() / ".config" / "luxpane" / "state.json"
 LEGACY_STATE_FILE = Path.home() / ".config" / "lg-ultragear-rgb" / "state.json"
+LOCAL_BRIDGE_FILE = Path.home() / ".config" / "luxpane" / "local_bridge.json"
 
 DEFAULT_SCENES = {
     "day": {
@@ -211,6 +214,109 @@ class LGRGBService(dbus.service.Object):
         GLib.timeout_add_seconds(4, self._automation_periodic_tick)
         self._acc_fade_last = time.monotonic()
         GLib.timeout_add(80, self._accessory_fade_tick)
+        self._start_local_rpc_bridge()
+
+    def _start_local_rpc_bridge(self) -> None:
+        """
+        Loopback-only authenticated JSON RPC bridge (127.0.0.1 ephemeral port, 0600 token file)
+        so QML/desktop widgets can call hot-path methods via native XMLHttpRequest (<0.5 ms)
+        without spawning busctl/shell subprocesses.
+        """
+        allowed_methods = {
+            "GetStateJson",
+            "SetPower",
+            "SetHSV",
+            "SetFade",
+            "SetAmbient",
+            "SetAutoOffOnLock",
+            "ApplyScene",
+            "SetKeyboardPower",
+            "SetKeyboardSync",
+            "SetKeyboardHSV",
+            "SetKeyboardBrightness",
+            "SetKeyboardEffect",
+            "SetKeyboardTarget",
+            "SaveKeyboardEEPROM",
+            "GetAccessoriesJson",
+            "SetAccessoryPower",
+            "SetAccessorySync",
+            "SetAccessoryBrightness",
+            "SetAccessoryHSV",
+            "SetAccessoryFade",
+            "GetAllMonitorsJson",
+            "SetMonitorProperty",
+            "AdjustMonitorsBrightness",
+            "AdjustAllMonitorsBrightness",
+        }
+        token = secrets.token_hex(24)
+        service = self
+
+        class RpcHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                if self.path != "/rpc" or self.headers.get("X-LuxPane-Token") != token:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                try:
+                    clen = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(clen) if clen > 0 else b"{}"
+                    req = json.loads(raw.decode("utf-8"))
+                    method = str(req.get("method", ""))
+                    args = req.get("args") or []
+                    if method not in allowed_methods or not isinstance(args, list):
+                        self.send_response(400)
+                        self.end_headers()
+                        return
+
+                    done = threading.Event()
+                    box: dict[str, object] = {"res": "", "err": ""}
+
+                    def run_main() -> bool:
+                        try:
+                            fn = getattr(service, method)
+                            box["res"] = str(fn(*args))
+                        except Exception as exc:
+                            box["err"] = str(exc)
+                        finally:
+                            done.set()
+                        return False
+
+                    GLib.idle_add(run_main)
+                    if not done.wait(timeout=4.0):
+                        self.send_response(504)
+                        self.end_headers()
+                        return
+
+                    body = json.dumps({"data": box["res"], "error": box["err"]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception as exc:
+                    body = json.dumps({"data": "", "error": str(exc)}).encode("utf-8")
+                    self.send_response(500)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        try:
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RpcHandler)
+            srv.daemon_threads = True
+            port = srv.server_address[1]
+            LOCAL_BRIDGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = LOCAL_BRIDGE_FILE.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"url": f"http://127.0.0.1:{port}/rpc", "token": token}) + "\n", encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, LOCAL_BRIDGE_FILE)
+            self._rpc_server = srv
+            threading.Thread(target=srv.serve_forever, name="luxpane-local-rpc", daemon=True).start()
+        except Exception:
+            self._rpc_server = None
 
     # ------------------------------------------------------------------
     # State persistence (debounced & atomic)
@@ -540,6 +646,7 @@ class LGRGBService(dbus.service.Object):
                 self._ambient_sampler.stop()
             self._lg_dev.close()
             self._kbd_dev.close()
+            monitor_control.invalidate_monitor_cache()
             self._mode_active = False
             self._kbd_solid_active = False
         else:
@@ -963,7 +1070,9 @@ class LGRGBService(dbus.service.Object):
     # D-Bus Methods: Unified Display Brightness (async-cached)
     # ------------------------------------------------------------------
 
-    def _trigger_monitors_refresh(self) -> None:
+    def _trigger_monitors_refresh(self, invalidate: bool = False) -> None:
+        if invalidate:
+            monitor_control.invalidate_monitor_cache()
         with self._monitors_lock:
             if self._monitors_refreshing:
                 return
@@ -971,7 +1080,7 @@ class LGRGBService(dbus.service.Object):
 
         def worker() -> None:
             try:
-                fresh = monitor_control.get_all_monitors_state(include_internal=False, brightness_only=True)
+                fresh = monitor_control.get_all_monitors_state(include_internal=False, brightness_only=True, force_refresh=invalidate)
                 with self._monitors_lock:
                     self._monitors_cache = fresh
             finally:
@@ -1454,7 +1563,7 @@ class LGRGBService(dbus.service.Object):
 
             if isinstance(cfg.get("tvs"), list):
                 tv_control.save_tv_configs(cfg["tvs"])
-                self._trigger_monitors_refresh()
+                self._trigger_monitors_refresh(invalidate=True)
 
             if isinstance(cfg.get("auto_profiles"), dict):
                 self._auto_profiles.configure(cfg["auto_profiles"], self._session_bus)
