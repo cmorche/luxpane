@@ -47,6 +47,7 @@ class LuxPaneConfigWindow(QWidget):
     lan_scan_done = pyqtSignal(list)
     pair_done = pyqtSignal(str)
     hue_zones_done = pyqtSignal(object)
+    ha_lights_done = pyqtSignal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -63,6 +64,7 @@ class LuxPaneConfigWindow(QWidget):
         self.lan_scan_done.connect(self._on_lan_scan_done)
         self.pair_done.connect(self._on_pair_done)
         self.hue_zones_done.connect(self._on_hue_zones_done)
+        self.ha_lights_done.connect(self._on_ha_lights_done)
         self.load_config()
 
     def _iface(self) -> dbus.Interface:
@@ -269,6 +271,15 @@ class LuxPaneConfigWindow(QWidget):
         self._acc_token.setEchoMode(QLineEdit.EchoMode.Password)
         self._acc_token.setPlaceholderText("HA Long-Lived Token / MQTT Password / Hyperion Token")
         af.addRow("Token / Password:", self._acc_token)
+        self._ha_picker = QComboBox()
+        self._ha_picker.currentIndexChanged.connect(self._on_ha_light_picked)
+        ha_fetch_btn = QPushButton("Fetch HA Lights")
+        ha_fetch_btn.setToolTip("Test Home Assistant URL + Token and list all light.* entities")
+        ha_fetch_btn.clicked.connect(self._fetch_ha_lights)
+        ha_row = QHBoxLayout()
+        ha_row.addWidget(ha_fetch_btn)
+        ha_row.addWidget(self._ha_picker, 1)
+        af.addRow("HA Quick Picker:", ha_row)
         self._acc_user = QLineEdit()
         self._acc_user.setPlaceholderText("MQTT username (optional)")
         af.addRow("Username (MQTT):", self._acc_user)
@@ -564,6 +575,47 @@ class LuxPaneConfigWindow(QWidget):
 
     def _on_pair_done(self, msg: str) -> None:
         self._status_lbl.setText(msg)
+
+    def _fetch_ha_lights(self) -> None:
+        url = self._acc_host.text().strip()
+        tok = self._acc_token.text().strip()
+        if not url or not tok:
+            self._status_lbl.setText("Enter Home Assistant URL and Long-Lived Token first")
+            return
+        self._status_lbl.setText("Querying Home Assistant /api/states...")
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                data = json.loads(str(iface.GetHomeAssistantLightsJson(url, tok)))
+            except Exception as exc:
+                data = {"error": str(exc)}
+            self.ha_lights_done.emit(data)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ha_lights_done(self, data: object) -> None:
+        if isinstance(data, dict) and data.get("error"):
+            self._status_lbl.setText(f"HA error: {data['error']}")
+            return
+        lights = data if isinstance(data, list) else []
+        self._ha_picker.blockSignals(True)
+        self._ha_picker.clear()
+        for item in lights:
+            self._ha_picker.addItem(f"{item['name']} ({item['entity_id']})", item)
+        self._ha_picker.blockSignals(False)
+        if lights:
+            self._on_ha_light_picked(0)
+        self._status_lbl.setText(f"Loaded {len(lights)} Home Assistant light(s)")
+
+    def _on_ha_light_picked(self, idx: int) -> None:
+        item = self._ha_picker.itemData(idx)
+        if isinstance(item, dict):
+            self._acc_entity.setText(item["entity_id"])
+            self._acc_name.setText(item["name"])
+            if item.get("url"):
+                self._acc_host.setText(item["url"])
 
     def _pair_hue(self) -> None:
         ip = self._hue_ip.text().strip()

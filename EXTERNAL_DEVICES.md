@@ -1,0 +1,91 @@
+# LuxPane External Device Setup Guide
+
+Everything in LuxPane runs **100% locally on your device** (no cloud servers or accounts required). Every external accessory added below appears directly in the LuxPane widget with independent **Power**, **Sync with Display**, **Manual Color (Hue)**, **Independent Fade**, and **Brightness** controls.
+
+Open the **Settings GUI** anytime via:
+- **Linux:** Click **Settings (HA / Schedule / TV / LAN)** in the widget, or run `luxpane-settings`
+- **Windows:** Right-click the LuxPane tray icon -> **Settings...** (or click **Settings** in the flyout)
+
+---
+
+## 1. Home Assistant (Simplified 1-Click Light Picker)
+
+### Option A: REST API (Recommended -- Easiest)
+1. In Home Assistant, click your **Profile** (bottom-left) -> **Security** tab -> scroll to **Long-Lived Access Tokens** -> **Create Token** (name it `LuxPane`) and copy it.
+2. In **LuxPane Settings**:
+   - Click **Scan Localhost & LAN** (or type your Home Assistant URL directly, e.g., `http://homeassistant.local:8123` or `192.168.1.10`).
+   - Select Type: **Home Assistant REST**.
+   - Paste your **Long-Lived Access Token** into **Token / Password**.
+   - Click **Fetch HA Lights** -- LuxPane queries `/api/states` and populates the **HA Quick Picker** dropdown with every `light.*` entity in your Home Assistant instance (friendly name + entity ID).
+   - Pick your lamp, strip, or light group from the dropdown, click **Add Accessory**, then **Save & Apply Settings**.
+
+### Option B: Home Assistant / ESPHome / Zigbee2MQTT (MQTT)
+LuxPane includes a zero-dependency persistent MQTT 3.1.1 keep-alive client (no `paho-mqtt` needed):
+1. Select Type: **Home Assistant / ESPHome MQTT**.
+2. Enter your MQTT broker IP (e.g. `192.168.1.10`), port `1883`, optional username/password, and the light's JSON command topic (e.g., `zigbee2mqtt/DeskLamp/set` or `homeassistant/light/desk_bias/set`).
+3. LuxPane publishes standard Home Assistant MQTT JSON schema payloads:
+   ```json
+   {"state": "ON", "brightness": 204, "color": {"r": 0, "g": 217, "b": 255}}
+   ```
+
+---
+
+## 2. Philips Hue Bridge & Zones (CLIP v2)
+
+1. In **LuxPane Settings**, click **Scan Localhost & LAN** (or enter your Hue Bridge IP under **Philips Hue Bridge & Zone Control**).
+2. Walk over and press the **physical round link button** on top of your Hue Bridge.
+3. Within 30 seconds, click **Pair Bridge**. LuxPane saves the `hue-application-key` locally (`~/.config/luxpane/hue_keys.json` on Linux, `%APPDATA%\LuxPane\hue_keys.json` on Windows).
+4. Click **Load Zones / Rooms**, pick any **Zone** or **Room** from the dropdown, click **Add Hue Zone**, then **Save & Apply Settings**.
+   - LuxPane converts sRGB to Wide RGB D65 CIE 1931 `(x, y)` coordinates and controls the entire Zone in a single `PUT /clip/v2/resource/grouped_light/<rid>` call.
+
+---
+
+## 3. Vobot Mini Dock (ESP32-S3, 14-LED Ambient Strip)
+
+See [vobot_mini_dock/README.md](vobot_mini_dock/README.md) for full details. Quick summary:
+1. On the dock: **Settings -> Miscellaneous -> Experimental Features -> Developer Mode = ON**, then **hard power-cycle** (unplug power until screen is completely black, wait 2 s, plug back in).
+2. Connect the dock's **COMPUTER** USB-C port directly to your PC (avoid chaining behind both a Thunderbolt dock and a monitor hub during upload).
+3. Upload the 934-byte background UDP bridge in ~5 seconds (no Thonny needed):
+   ```bash
+   python3 vobot_mini_dock/install_to_vobot.py /dev/ttyACM1
+   ```
+4. Re-connect the dock anywhere you like, open **LuxPane Settings**, select **Vobot Mini Dock (UDP :19520)**, enter its Wi-Fi IP (e.g. `192.168.68.60`), and click **Add Accessory -> Save & Apply**.
+
+---
+
+## 4. WLED (ESP8266 / ESP32 LED Strips)
+
+1. Connect your WLED controller to your LAN.
+2. In **LuxPane Settings**, click **Scan Localhost & LAN** (auto-discovers `_wled._tcp` via mDNS) -> **Add Selected Device**, OR manually choose Type **WLED**, enter the WLED IP (e.g. `192.168.1.50`), click **Add Accessory -> Save & Apply**.
+3. LuxPane sends non-blocking JSON updates (`POST http://<ip>/json/state`) with rate limiting so Wi-Fi latency never stalls desktop sliders.
+
+---
+
+## 5. HyperHDR / Hyperion.NG / HyperK
+
+1. Ensure the JSON-RPC server is enabled (default port `8090` on localhost or LAN).
+2. In **LuxPane Settings**, click **Scan Localhost & LAN** -- LuxPane automatically probes `127.0.0.1:8090` / `8092` and scans mDNS (`_hyperhdr-json._tcp`, `_hyperiond-json._tcp`, `_hyperk._tcp`).
+3. Select the discovered instance -> **Add Selected Device -> Save & Apply**.
+   - Turning the accessory **ON** sets a solid color at priority `50` (`origin: "LuxPane"`).
+   - Turning it **OFF** sends `{"command": "clear", "priority": 50}`, cleanly handing LED control back to HyperHDR/Hyperion screen capture!
+
+---
+
+## 6. Smart TVs Used as Monitors (LG webOS SSAP & Samsung Tizen)
+
+### LG webOS TV (C1 / C2 / C3 / C4 / G-series / QNED)
+1. On the TV: **Settings -> General -> External Devices -> TV Control Settings** (or **Network -> LG Connect Apps**) -> enable **LG Connect Apps / Network IP Control**.
+2. In **LuxPane Settings**, click **Scan Localhost & LAN** (SSDP discovery) or enter the TV's LAN IP under **Smart TVs**.
+3. Click **Pair TV (Accept on Screen)** and click **Yes / Accept** on the TV prompt with your remote. LuxPane saves the `client-key` locally so you never need to pair again.
+4. Click **Save & Apply** -- your LG TV now appears as an active display brightness slider (`oledLight` + `backlight`) right alongside your desktop monitors!
+
+### Samsung Smart TV (Tizen)
+1. Enter your TV's LAN IP (or discover via **Scan Localhost & LAN**), select **Samsung Smart TV (Tizen WebSocket)**, and click **Pair TV** -> accept the prompt on screen.
+2. Optional: for direct numeric brightness control on models that restrict local picture commands, you can add `smartthings_token` and `device_id` to `~/.config/luxpane/tvs.json`.
+
+---
+
+## 7. QMK / VIA / Vial Keyboards & Internal Laptop Backlight
+
+- **External QMK Keyboards:** Plug in any VIA v11/v12, VialRGB, or QMK SignalRGB keyboard (e.g., Keychron K/Q/V Pro). On Linux, install `udev/70-monitor-rgb.rules` for non-root `/dev/hidraw*` access and sleep/resume recovery (`ATTR{power/persist}="0"`).
+- **Internal Laptop Keyboard:** In **LuxPane Settings** (or the Plasma 6 widget Target dropdown), choose **External QMK**, **Internal Laptop Keyboard (Lid Open Only)**, or **Both**. Internal backlight changes are strictly skipped whenever the laptop lid is closed.

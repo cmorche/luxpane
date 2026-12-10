@@ -195,6 +195,7 @@ class WinSettingsDialog(QWidget):
     lan_done = pyqtSignal(list)
     status_sig = pyqtSignal(str)
     hue_zones_sig = pyqtSignal(object)
+    ha_lights_sig = pyqtSignal(object)
 
     def __init__(self, engine: "LuxPaneWinEngine", on_saved) -> None:
         super().__init__()
@@ -211,6 +212,7 @@ class WinSettingsDialog(QWidget):
         self.lan_done.connect(self._on_lan_done)
         self.status_sig.connect(self._status_lbl.setText)
         self.hue_zones_sig.connect(self._on_hue_zones)
+        self.ha_lights_sig.connect(self._on_ha_lights)
         self._load_fields()
 
     def _apply_style(self) -> None:
@@ -346,6 +348,14 @@ class WinSettingsDialog(QWidget):
         self._acc_token = QLineEdit()
         self._acc_token.setEchoMode(QLineEdit.EchoMode.Password)
         af.addRow("Token / Password:", self._acc_token)
+        self._ha_picker = QComboBox()
+        self._ha_picker.currentIndexChanged.connect(self._on_ha_picked)
+        hfb = QPushButton("Fetch HA Lights")
+        hfb.clicked.connect(self._fetch_ha_lights)
+        har = QHBoxLayout()
+        har.addWidget(hfb)
+        har.addWidget(self._ha_picker, 1)
+        af.addRow("HA Quick Picker:", har)
         av.addLayout(af)
         ab = QHBoxLayout()
         b1 = QPushButton("Add Accessory")
@@ -486,6 +496,42 @@ class WinSettingsDialog(QWidget):
             return
         self._accessories.append({"id": z["id"], "name": f"Hue: {z['name']}", "type": "philips_hue", "enabled": True, "host": z["bridge_ip"], "grouped_light_id": z["grouped_light_id"], "sync": True, "power": True, "brightness": 0.8})
         self._refresh_lists()
+
+    def _fetch_ha_lights(self) -> None:
+        url = self._acc_host.text().strip()
+        tok = self._acc_token.text().strip()
+        if not url or not tok:
+            self._status_lbl.setText("Enter Home Assistant URL and Token first")
+            return
+        self._status_lbl.setText("Querying Home Assistant /api/states...")
+        def worker():
+            try:
+                self.ha_lights_sig.emit(accessories.fetch_homeassistant_lights(url, tok))
+            except Exception as exc:
+                self.ha_lights_sig.emit({"error": str(exc)})
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ha_lights(self, data: object) -> None:
+        if isinstance(data, dict) and data.get("error"):
+            self._status_lbl.setText(f"HA error: {data['error']}")
+            return
+        lights = data if isinstance(data, list) else []
+        self._ha_picker.blockSignals(True)
+        self._ha_picker.clear()
+        for it in lights:
+            self._ha_picker.addItem(f"{it['name']} ({it['entity_id']})", it)
+        self._ha_picker.blockSignals(False)
+        if lights:
+            self._on_ha_picked(0)
+        self._status_lbl.setText(f"Loaded {len(lights)} Home Assistant light(s)")
+
+    def _on_ha_picked(self, idx: int) -> None:
+        it = self._ha_picker.itemData(idx)
+        if isinstance(it, dict):
+            self._acc_entity.setText(it["entity_id"])
+            self._acc_name.setText(it["name"])
+            if it.get("url"):
+                self._acc_host.setText(it["url"])
 
     def _add_acc(self) -> None:
         kind = str(self._acc_type.currentData())

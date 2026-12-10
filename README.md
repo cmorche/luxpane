@@ -3,6 +3,7 @@
 A unified, single-pane Linux desktop lighting and display brightness suite featuring zero-dependency hardware drivers, a session D-Bus daemon, native panel widgets for **KDE Plasma 6**, **GNOME Shell**, **Hyprland / Sway / Niri (Waybar)**, and **XFCE / Cinnamon / COSMIC / i3 (System Tray)**, plus **OpenRGB** and **SignalRGB** implementations.
 
 - **Live Interactive Widget Demo (GitHub Pages):** https://cmorche.github.io/luxpane/
+- **External Device Setup Guide (HA, Hue, Vobot, WLED, HyperHDR, Smart TVs):** [EXTERNAL_DEVICES.md](EXTERNAL_DEVICES.md)
 - **Windows Setup Binary (`LuxPane-Setup.exe`):** https://github.com/cmorche/luxpane/releases/latest
 - **Full Write-Up & Downloads:** https://16bit.io/luxpane
 - **Repository:** https://github.com/cmorche/luxpane

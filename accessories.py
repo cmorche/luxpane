@@ -530,6 +530,47 @@ def discover_lan_devices() -> list[dict[str, Any]]:
     return list(found.values())
 
 
+def fetch_homeassistant_lights(base_url: str, token: str, timeout: float = 3.5) -> list[dict[str, str]]:
+    """
+    Query Home Assistant `/api/states` and return all `light.*` entities with
+    their `entity_id`, `friendly_name`, and current `state` for 1-click UI setup.
+    """
+    url = str(base_url).strip().rstrip("/")
+    tok = str(token).strip()
+    if not url or not tok:
+        raise ValueError("Home Assistant URL and Long-Lived Access Token are required")
+    if not url.startswith(("http://", "https://")):
+        url = f"http://{url}:8123"
+    req = urllib.request.Request(
+        f"{url}/api/states",
+        headers={
+            "Authorization": f"Bearer {tok}",
+            "Content-Type": "application/json",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        items = json.loads(resp.read().decode("utf-8", errors="replace"))
+    lights: list[dict[str, str]] = []
+    if isinstance(items, list):
+        for it in items:
+            eid = str(it.get("entity_id", ""))
+            if not eid.startswith("light."):
+                continue
+            attrs = it.get("attributes") or {}
+            fname = str(attrs.get("friendly_name") or eid)
+            lights.append(
+                {
+                    "entity_id": eid,
+                    "name": fname,
+                    "state": str(it.get("state", "")),
+                    "url": url,
+                }
+            )
+    lights.sort(key=lambda x: x["name"].lower())
+    return lights
+
+
 def load_raw_config(config_path: Path = CONFIG_FILE) -> list[dict[str, Any]]:
     try:
         if config_path.exists():

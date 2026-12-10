@@ -1220,6 +1220,14 @@ class LGRGBService(dbus.service.Object):
         except Exception as exc:
             return json.dumps({"error": str(exc)})
 
+    @dbus.service.method(IFACE_NAME, in_signature="ss", out_signature="s")
+    def GetHomeAssistantLightsJson(self, base_url: str, token: str) -> str:
+        try:
+            lights = accessories.fetch_homeassistant_lights(str(base_url), str(token))
+            return json.dumps(lights)
+        except Exception as exc:
+            return json.dumps({"error": str(exc)})
+
 
 def main() -> None:
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
