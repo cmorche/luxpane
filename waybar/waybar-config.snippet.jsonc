@@ -8,6 +8,7 @@
         "on-click": "/usr/bin/python3 __INSTALL_DIR__/desktop_ui/rgb_control_ui.py --toggle",
         "on-click-middle": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py --toggle-power",
         "on-click-right": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py --toggle-fade",
+        "smooth-scrolling-threshold": 1.0,
         "on-scroll-up": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py --bri-up",
         "on-scroll-down": "/usr/bin/python3 __INSTALL_DIR__/waybar/waybar_module.py --bri-down"
     }

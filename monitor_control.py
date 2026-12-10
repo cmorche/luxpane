@@ -691,8 +691,12 @@ def get_all_monitors_state(include_internal: bool = False, brightness_only: bool
 
         merged = dict(m)
         merged.update(st)
+        merged.setdefault("power", True)
         results.append(merged)
     return results
+
+
+_SAVED_PRE_OFF_BRI: dict[str, int] = {}
 
 
 def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
@@ -722,7 +726,9 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
             devs = lg_monitor_ddc.discover_lg_hid_i2c()
             path = devs[0]["path"] if devs else target["path"]
             with lg_monitor_ddc.LGHidI2C(path) as mon:
-                if prop == "standby":
+                if prop == "power":
+                    mon.set_vcp(0xD6, 0x01 if value else 0x04)
+                elif prop == "standby":
                     mon.set_vcp(0xD6, 0x04)
                 elif prop == "mute":
                     mon.set_vcp(0x8D, 1 if value else 2)
@@ -737,6 +743,8 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
 
     if backend == "ddcutil":
         bus_num = int(target["bus"])
+        if prop == "power":
+            return _set_ddcutil_vcp(bus_num, 0xD6, 0x01 if value else 0x04)
         if prop == "standby":
             return _set_ddcutil_vcp(bus_num, 0xD6, 0x04)
         if prop == "mute":
@@ -766,17 +774,33 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
     if backend == "kde_screenbrightness":
         if prop == "brightness":
             return _set_kde_brightness(target["kde_name"], value)
-        return f"Backend KDE ScreenBrightness only supports 'brightness' (requested '{prop}')"
+        if prop == "power":
+            if value:
+                restore = _SAVED_PRE_OFF_BRI.pop(monitor_id, 50)
+                return _set_kde_brightness(target["kde_name"], restore)
+            cur = _get_kde_brightness(target["kde_name"])
+            if cur > 0:
+                _SAVED_PRE_OFF_BRI[monitor_id] = cur
+            return _set_kde_brightness(target["kde_name"], 0)
+        return f"Backend KDE ScreenBrightness only supports 'brightness' and 'power' (requested '{prop}')"
 
     if backend == "gnome_power_screen":
         if prop == "brightness":
             return _set_gnome_brightness(value)
-        return f"Backend GNOME Power.Screen only supports 'brightness' (requested '{prop}')"
+        if prop == "power":
+            return _set_gnome_brightness(_SAVED_PRE_OFF_BRI.pop(monitor_id, 50) if value else 0)
+        return f"Backend GNOME Power.Screen only supports 'brightness' and 'power' (requested '{prop}')"
 
     if backend == "sysfs_backlight":
         if prop == "brightness":
             return _set_sysfs_backlight(target["backlight_name"], target["sysfs_path"], value)
-        return f"Backend sysfs_backlight only supports 'brightness' (requested '{prop}')"
+        if prop == "power":
+            return _set_sysfs_backlight(
+                target["backlight_name"],
+                target["sysfs_path"],
+                _SAVED_PRE_OFF_BRI.pop(monitor_id, 50) if value else 0,
+            )
+        return f"Backend sysfs_backlight only supports 'brightness' and 'power' (requested '{prop}')"
 
     if backend == "smart_tv":
         try:
@@ -784,6 +808,9 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
                 tv = tv_control.LGWebOSTV(target["tv_ip"], target["name"])
                 if prop == "brightness":
                     tv.set_brightness(value)
+                    return ""
+                if prop == "power":
+                    tv.set_screen_power(bool(value))
                     return ""
                 if prop == "standby":
                     tv.set_screen_power(False)
@@ -798,7 +825,7 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
                 if prop == "brightness":
                     tv.set_brightness(value)
                     return ""
-                if prop == "standby":
+                if prop in ("power", "standby"):
                     tv.send_key("KEY_POWER")
                     return ""
             return f"Unsupported property '{prop}' for Smart TV"

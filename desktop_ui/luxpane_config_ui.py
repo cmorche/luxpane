@@ -56,6 +56,7 @@ class LuxPaneConfigWindow(QWidget):
         self._bus = dbus.SessionBus()
         self._accessories: list[dict] = []
         self._tvs: list[dict] = []
+        self._rules: list[dict] = []
         self._discovered: list[dict] = []
         self._hue_zones: list[dict] = []
 
@@ -360,6 +361,127 @@ class LuxPaneConfigWindow(QWidget):
         tvv.addLayout(tb)
         layout.addWidget(grp_tv)
 
+        # ---- 6. Per-App, Fullscreen & HDR Auto-Profiles ----
+        grp_ap = QGroupBox("Per-App, Fullscreen && HDR Auto-Profiles")
+        apv = QVBoxLayout(grp_ap)
+        apf = QFormLayout()
+        self._ap_en = QCheckBox("Enable automatic per-app, fullscreen && HDR profiles")
+        apf.addRow("", self._ap_en)
+        self._ap_hdr_en = QCheckBox("Detect HDR mode && apply D65 6500K OLED reference bias light")
+        apf.addRow("", self._ap_hdr_en)
+        self._ap_hdr_bri = QSpinBox()
+        self._ap_hdr_bri.setRange(5, 100)
+        self._ap_hdr_bri.setSuffix("%")
+        apf.addRow("HDR Bias Brightness:", self._ap_hdr_bri)
+        self._ap_fs_scene = QComboBox()
+        for label, val in (
+            ("None (Keep Current)", ""),
+            ("Ambient Mode", "ambient"),
+            ("Night Scene", "night"),
+            ("Dark Scene", "dark"),
+            ("Focus Scene", "focus"),
+            ("Day Scene", "day"),
+        ):
+            self._ap_fs_scene.addItem(label, val)
+        apf.addRow("Any Fullscreen Window:", self._ap_fs_scene)
+        self._ap_restore = QCheckBox("Restore previous lighting when exiting matched app/fullscreen")
+        apf.addRow("", self._ap_restore)
+        apv.addLayout(apf)
+
+        self._rule_list = QListWidget()
+        self._rule_list.setMaximumHeight(82)
+        apv.addWidget(self._rule_list)
+
+        rf = QHBoxLayout()
+        self._rule_name = QLineEdit()
+        self._rule_name.setPlaceholderText("Rule Name (e.g. Games)")
+        self._rule_match = QLineEdit()
+        self._rule_match.setPlaceholderText("Regex (e.g. steam_app|mpv)")
+        self._rule_act = QComboBox()
+        for label, val in (
+            ("Ambient", "ambient"),
+            ("Focus", "focus"),
+            ("Night", "night"),
+            ("Dark", "dark"),
+            ("Day", "day"),
+        ):
+            self._rule_act.addItem(label, val)
+        self._rule_fs = QCheckBox("Fullscreen only")
+        rf.addWidget(self._rule_name, 1)
+        rf.addWidget(self._rule_match, 2)
+        rf.addWidget(self._rule_act)
+        rf.addWidget(self._rule_fs)
+        apv.addLayout(rf)
+
+        rb = QHBoxLayout()
+        add_rule_btn = QPushButton("Add App Rule")
+        add_rule_btn.clicked.connect(self._add_app_rule)
+        rm_rule_btn = QPushButton("Remove Selected Rule")
+        rm_rule_btn.clicked.connect(self._remove_app_rule)
+        rb.addWidget(add_rule_btn)
+        rb.addWidget(rm_rule_btn)
+        rb.addStretch(1)
+        apv.addLayout(rb)
+        layout.addWidget(grp_ap)
+
+        # ---- 7. OLED Care & Smart TV Power Sync ----
+        grp_oled = QGroupBox("OLED Care && Smart TV Wake/Sleep Sync")
+        of = QFormLayout(grp_oled)
+        self._oled_idle_en = QCheckBox("Enable OLED Idle Dimmer / Blackout (respects video playback inhibitors)")
+        of.addRow("", self._oled_idle_en)
+        idle_row = QHBoxLayout()
+        self._oled_min = QSpinBox()
+        self._oled_min.setRange(1, 120)
+        self._oled_min.setSuffix(" min")
+        self._oled_bri = QSpinBox()
+        self._oled_bri.setRange(0, 50)
+        self._oled_bri.setSuffix("%")
+        idle_row.addWidget(QLabel("After:"))
+        idle_row.addWidget(self._oled_min)
+        idle_row.addWidget(QLabel("Dim Displays To:"))
+        idle_row.addWidget(self._oled_bri)
+        idle_row.addStretch(1)
+        of.addRow("Idle Threshold:", idle_row)
+        self._oled_tv_off = QCheckBox("Turn off paired LG webOS TV panel pixels while idle (keeps HDMI HPD alive)")
+        of.addRow("", self._oled_tv_off)
+        self._oled_rgb_off = QCheckBox("Turn off Desk && Accessory RGB while idle")
+        of.addRow("", self._oled_rgb_off)
+        self._oled_tv_sync = QCheckBox("Auto Wake (WoL + SSAP) && Sleep paired Smart TVs with PC Sleep / Lock")
+        of.addRow("", self._oled_tv_sync)
+        layout.addWidget(grp_oled)
+
+        # ---- 8. Home Assistant Bi-Directional MQTT Discovery ----
+        grp_hab = QGroupBox("Home Assistant Two-Way MQTT Discovery (Expose PC as HA Device)")
+        hbf = QFormLayout(grp_hab)
+        self._hab_en = QCheckBox("Expose LuxPane monitors, RGB, keyboard && scenes to Home Assistant via MQTT")
+        hbf.addRow("", self._hab_en)
+        hb_host_row = QHBoxLayout()
+        self._hab_host = QLineEdit()
+        self._hab_host.setPlaceholderText("192.168.1.20 or homeassistant.local")
+        self._hab_port = QSpinBox()
+        self._hab_port.setRange(1, 65535)
+        self._hab_port.setValue(1883)
+        hb_host_row.addWidget(self._hab_host, 1)
+        hb_host_row.addWidget(QLabel("Port:"))
+        hb_host_row.addWidget(self._hab_port)
+        hbf.addRow("MQTT Broker:", hb_host_row)
+        hb_auth_row = QHBoxLayout()
+        self._hab_user = QLineEdit()
+        self._hab_user.setPlaceholderText("MQTT Username (optional)")
+        self._hab_pass = QLineEdit()
+        self._hab_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self._hab_pass.setPlaceholderText("MQTT Password (optional)")
+        hb_auth_row.addWidget(self._hab_user, 1)
+        hb_auth_row.addWidget(self._hab_pass, 1)
+        hbf.addRow("Credentials:", hb_auth_row)
+        self._hab_node = QLineEdit()
+        self._hab_node.setPlaceholderText("desktop (auto-filled from hostname)")
+        hbf.addRow("HA Device Node ID:", self._hab_node)
+        self._hab_status = QLabel("Disabled")
+        self._hab_status.setProperty("muted", True)
+        hbf.addRow("Bridge Status:", self._hab_status)
+        layout.addWidget(grp_hab)
+
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
 
@@ -393,6 +515,35 @@ class LuxPaneConfigWindow(QWidget):
         self._tv_list.clear()
         for t in self._tvs:
             self._tv_list.addItem(f"{t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host') or t.get('ip', '')}")
+
+        self._rule_list.clear()
+        for r in self._rules:
+            fs_tag = " [Fullscreen]" if r.get("fullscreen_only") else ""
+            self._rule_list.addItem(f"{r.get('name', 'Rule')}: /{r.get('match', '')}/{fs_tag} -> {r.get('action', 'focus')}")
+
+    def _add_app_rule(self) -> None:
+        pat = self._rule_match.text().strip()
+        if not pat:
+            self._status_lbl.setText("Enter an app class / title regex pattern first")
+            return
+        name = self._rule_name.text().strip() or pat
+        self._rules.append(
+            {
+                "name": name,
+                "match": pat,
+                "fullscreen_only": self._rule_fs.isChecked(),
+                "action": str(self._rule_act.currentData()),
+            }
+        )
+        self._rule_name.clear()
+        self._rule_match.clear()
+        self._refresh_lists()
+
+    def _remove_app_rule(self) -> None:
+        row = self._rule_list.currentRow()
+        if 0 <= row < len(self._rules):
+            self._rules.pop(row)
+            self._refresh_lists()
 
     def load_config(self) -> None:
         try:
@@ -432,6 +583,41 @@ class LuxPaneConfigWindow(QWidget):
 
         self._accessories = list(cfg.get("accessories") or [])
         self._tvs = list(cfg.get("tvs") or [])
+
+        ap = cfg.get("auto_profiles") or {}
+        self._ap_en.setChecked(bool(ap.get("enabled", False)))
+        self._ap_hdr_en.setChecked(bool(ap.get("hdr_auto_enabled", True)) and bool(ap.get("hdr_bias_d65", True)))
+        self._ap_hdr_bri.setValue(int(round(float(ap.get("hdr_bias_brightness", 0.35)) * 100)))
+        fs_idx = self._ap_fs_scene.findData(str(ap.get("fullscreen_scene", "")))
+        if fs_idx >= 0:
+            self._ap_fs_scene.setCurrentIndex(fs_idx)
+        self._ap_restore.setChecked(bool(ap.get("restore_on_exit", True)))
+        self._rules = list(ap.get("rules") or [])
+
+        oc = cfg.get("oled_care") or {}
+        self._oled_idle_en.setChecked(bool(oc.get("idle_enabled", False)))
+        self._oled_min.setValue(int(oc.get("idle_minutes", 5)))
+        self._oled_bri.setValue(int(oc.get("idle_brightness", 5)))
+        self._oled_tv_off.setChecked(bool(oc.get("idle_tv_screen_off", True)))
+        self._oled_rgb_off.setChecked(bool(oc.get("idle_rgb_off", True)))
+        self._oled_tv_sync.setChecked(bool(oc.get("tv_power_sync", False)))
+
+        hb = cfg.get("ha_bridge") or {}
+        self._hab_en.setChecked(bool(hb.get("enabled", False)))
+        self._hab_host.setText(str(hb.get("host", "")))
+        self._hab_port.setValue(int(hb.get("port", 1883)))
+        self._hab_user.setText(str(hb.get("username", "")))
+        self._hab_pass.setText(str(hb.get("password", "")))
+        self._hab_node.setText(str(hb.get("node_id", "")))
+        if hb.get("enabled"):
+            if cfg.get("ha_bridge_connected"):
+                self._hab_status.setText(f"Connected to {hb.get('host')}:{hb.get('port')} (luxpane/{hb.get('node_id')})")
+            else:
+                err_s = str(cfg.get("ha_bridge_error") or "Connecting...")
+                self._hab_status.setText(f"Offline: {err_s}")
+        else:
+            self._hab_status.setText("Disabled")
+
         self._refresh_lists()
         self._status_lbl.setText("Loaded settings from luxpane.service")
 
@@ -735,6 +921,31 @@ class LuxPaneConfigWindow(QWidget):
             },
             "accessories": self._accessories,
             "tvs": self._tvs,
+            "auto_profiles": {
+                "enabled": self._ap_en.isChecked(),
+                "hdr_auto_enabled": self._ap_hdr_en.isChecked(),
+                "hdr_bias_d65": self._ap_hdr_en.isChecked(),
+                "hdr_bias_brightness": round(self._ap_hdr_bri.value() / 100.0, 2),
+                "fullscreen_scene": str(self._ap_fs_scene.currentData()),
+                "restore_on_exit": self._ap_restore.isChecked(),
+                "rules": self._rules,
+            },
+            "oled_care": {
+                "idle_enabled": self._oled_idle_en.isChecked(),
+                "idle_minutes": int(self._oled_min.value()),
+                "idle_brightness": int(self._oled_bri.value()),
+                "idle_tv_screen_off": self._oled_tv_off.isChecked(),
+                "idle_rgb_off": self._oled_rgb_off.isChecked(),
+                "tv_power_sync": self._oled_tv_sync.isChecked(),
+            },
+            "ha_bridge": {
+                "enabled": self._hab_en.isChecked(),
+                "host": self._hab_host.text().strip(),
+                "port": int(self._hab_port.value()),
+                "username": self._hab_user.text().strip(),
+                "password": self._hab_pass.text(),
+                "node_id": self._hab_node.text().strip(),
+            },
         }
         try:
             err = str(self._iface().SaveConfigJson(json.dumps(payload)))

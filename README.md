@@ -18,6 +18,12 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
 
 ![LuxPane Settings GUI with example connections](screenshots/settings-example.png)
 
+- **Single-Pane Control Widget** (KDE Plasma 6, GNOME Shell 45–48+, Waybar/Hyprland/Sway/Niri, Universal PyQt6, Windows 10/11 Tray Flyout) with **per-monitor brightness sliders**, **per-monitor power on/off toggle icons** (`VCP 0xD6` / LG webOS `turnOffScreen`), and **trackpad-friendly tray icon scroll** with native Brightness OSD.
+- **Per-App, Fullscreen & HDR Auto-Profiles (`auto_profiles.py`):** Event-driven KDE KWin / Hyprland / Sway / Windows foreground window & fullscreen rules, plus HDR detection with automatic D65 6500K OLED bias lighting.
+- **Two-Way Vobot Mini Dock Screen Widget (`vobot_mini_dock/`):** Live LVGL 9.1 status card on the Vobot's display + physical rotary encoder control (rotate knob to adjust PC display brightness, click to cycle LuxPane scenes over UDP `:19520`/`:19521`).
+- **OLED Care & Smart TV Power Sync (`oled_care.py`):** Pure-Python Wayland `ext_idle_notifier_v1` (respecting video playback idle inhibitors) + Windows `GetLastInputInfo` OLED idle dimmer/panel blackout, plus automatic Wake-on-LAN & SSAP wake/sleep sync with PC suspend/lock.
+- **Home Assistant Two-Way MQTT Discovery (`ha_mqtt_bridge.py`):** Exposes your PC's monitors, Desk RGB, Keyboard RGB, and Scenes as native Home Assistant `light`, `select`, and `number` entities with LWT availability.
+
 ## Supported Hardware & Protocols
 
 1. **LG UltraGear Rear Hexagon / Sphere RGB Lighting**

@@ -21,6 +21,8 @@ from __future__ import annotations
 import colorsys
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -32,9 +34,12 @@ from gi.repository import GLib
 
 import accessories
 import ambient_wayland
+import auto_profiles
+import ha_mqtt_bridge
 import laptop_kbd
 import lg_rgb
 import monitor_control
+import oled_care
 import philips_hue
 import qmk_srgb
 import schedule_solar
@@ -169,15 +174,36 @@ class LGRGBService(dbus.service.Object):
         self._monitors_lock = threading.Lock()
         self._monitors_cache: list[dict] = []
         self._monitors_refreshing = False
+        self._pending_bri_targets: dict[str, int] = {}
+        self._bri_flush_event = threading.Event()
+        self._session_bus = bus_name.get_bus()
+        self._bri_flush_thread = threading.Thread(target=self._bri_flush_loop, daemon=True)
+        self._bri_flush_thread.start()
+
+        # Auto-Profiles (#1), Two-Way Vobot (#2), OLED Care & TV Sync (#4), and HA Two-Way MQTT (#6)
+        self._profile_snapshot: dict | None = None
+        self._idle_saved_bri: dict[str, int] = {}
+        self._idle_saved_rgb_power: bool | None = None
+        self._auto_profiles = auto_profiles.AutoProfileController(
+            on_apply_action=self._on_auto_profile_apply,
+            on_restore=self._on_auto_profile_restore,
+        )
+        self._oled_care = oled_care.OledCareManager(on_idle_changed=self._on_oled_idle_changed)
+        self._ha_bridge = ha_mqtt_bridge.HomeAssistantMqttBridge(on_command=self._on_ha_bridge_command_threadsafe)
 
         self._load_state()
         self._apply_all_initial()
+        self._auto_profiles.configure(self._auto_profiles.config, self._session_bus)
+        self._oled_care.configure(self._oled_care.config, dispatch_main=GLib.idle_add)
+        self._ha_bridge.configure(self._ha_bridge.config)
+        self._accessories.start_vobot_reverse_listener(self._on_vobot_command_threadsafe)
         self._subscribe_sleep_signals()
         self._subscribe_lock_signals(bus_name.get_bus())
         self._subscribe_display_signals(bus_name.get_bus())
         self._trigger_monitors_refresh()
         GLib.timeout_add_seconds(60, self._schedule_tick)
         GLib.timeout_add_seconds(4, self._schedule_tick_once)
+        GLib.timeout_add_seconds(4, self._automation_periodic_tick)
         self._acc_fade_last = time.monotonic()
         GLib.timeout_add(80, self._accessory_fade_tick)
 
@@ -221,6 +247,12 @@ class LGRGBService(dbus.service.Object):
                 self.scenes = merged
             if isinstance(data.get("accessory_overrides"), dict):
                 self._accessories.apply_overrides(data["accessory_overrides"])
+            if isinstance(data.get("auto_profiles"), dict):
+                self._auto_profiles.config = auto_profiles.merge_auto_profiles_config(data["auto_profiles"])
+            if isinstance(data.get("oled_care"), dict):
+                self._oled_care.config = oled_care.merge_oled_care_config(data["oled_care"])
+            if isinstance(data.get("ha_bridge"), dict):
+                self._ha_bridge.config = ha_mqtt_bridge.merge_ha_bridge_config(data["ha_bridge"])
         except Exception:
             pass
 
@@ -256,11 +288,15 @@ class LGRGBService(dbus.service.Object):
                 "schedule": self.schedule,
                 "scenes": self.scenes,
                 "accessory_overrides": self._accessories.export_overrides(),
+                "auto_profiles": self._auto_profiles.config,
+                "oled_care": self._oled_care.config,
+                "ha_bridge": self._ha_bridge.config,
             }
             tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             os.replace(tmp_path, STATE_FILE)
         except Exception:
             pass
+        self._sync_telemetry_and_ha()
         return False
 
     # ------------------------------------------------------------------
@@ -313,6 +349,8 @@ class LGRGBService(dbus.service.Object):
         if is_locked == self._screen_locked:
             return
         self._screen_locked = is_locked
+        if self._oled_care.config.get("tv_power_sync", False):
+            oled_care.sync_configured_tvs_power(not is_locked, full_standby=False)
         if not self.auto_off_on_lock:
             return
 
@@ -477,6 +515,8 @@ class LGRGBService(dbus.service.Object):
         return True
 
     def _on_prepare_for_sleep(self, sleeping: bool) -> None:
+        if self._oled_care.config.get("tv_power_sync", False):
+            oled_care.sync_configured_tvs_power(not bool(sleeping), full_standby=True)
         if bool(sleeping):
             # Entering sleep: pause fade/ambient timers and release HID fds before USB bus suspend.
             self._stop_fade_timer()
@@ -943,13 +983,179 @@ class LGRGBService(dbus.service.Object):
 
         with self._monitors_lock:
             for m in self._monitors_cache:
-                if m.get("id") == mid and pname == "brightness":
-                    m["brightness"] = ival
+                if m.get("id") == mid:
+                    if pname == "brightness":
+                        m["brightness"] = ival
+                    elif pname == "power":
+                        m["power"] = bool(ival)
 
         if pname == "brightness":
             self._schedule_manual_override = True
+        if pname == "power":
+            threading.Thread(target=monitor_control.set_monitor_property, args=(mid, "power", ival), daemon=True).start()
+            return ""
 
-        return monitor_control.set_monitor_property(mid, pname, ival)
+        err = monitor_control.set_monitor_property(mid, pname, ival)
+        self._sync_telemetry_and_ha()
+        return err
+
+    def _bri_flush_loop(self) -> None:
+        """Coalesces rapid trackpad/wheel brightness deltas into latest-value parallel writes."""
+        while True:
+            self._bri_flush_event.wait()
+            time.sleep(0.025)
+            self._bri_flush_event.clear()
+            with self._monitors_lock:
+                targets = dict(self._pending_bri_targets)
+                self._pending_bri_targets.clear()
+            if not targets:
+                continue
+            if len(targets) == 1:
+                mid, val = next(iter(targets.items()))
+                try:
+                    monitor_control.set_monitor_property(mid, "brightness", val)
+                except Exception:
+                    pass
+            else:
+                workers = []
+                for mid, val in targets.items():
+                    t = threading.Thread(
+                        target=monitor_control.set_monitor_property,
+                        args=(mid, "brightness", val),
+                        daemon=True,
+                    )
+                    t.start()
+                    workers.append(t)
+                for t in workers:
+                    t.join(timeout=2.0)
+            GLib.idle_add(self._emit_monitors_changed_idle)
+
+    def _emit_monitors_changed_idle(self) -> bool:
+        try:
+            self.MonitorsChanged()
+        except Exception:
+            pass
+        self._sync_telemetry_and_ha()
+        return False
+
+    def _show_brightness_osd(self, avg_pct: int, summary_text: str) -> None:
+        """Trigger native desktop Brightness OSD asynchronously without blocking scroll input."""
+        pct = max(0, min(100, int(avg_pct)))
+
+        def fallback_osd(*_args: object) -> None:
+            def run_fallback() -> None:
+                try:
+                    if shutil.which("swayosd-client"):
+                        subprocess.Popen(
+                            [
+                                "swayosd-client",
+                                "--custom-icon",
+                                "display-brightness-symbolic",
+                                "--custom-progress",
+                                f"{pct / 100.0:.2f}",
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    elif shutil.which("notify-send"):
+                        subprocess.Popen(
+                            [
+                                "notify-send",
+                                "-u",
+                                "low",
+                                "-t",
+                                "1100",
+                                "-i",
+                                "display-brightness-symbolic",
+                                "-h",
+                                f"int:value:{pct}",
+                                "-h",
+                                "string:x-canonical-private-synchronous:luxpane-brightness",
+                                "Display Brightness",
+                                summary_text,
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                except Exception:
+                    pass
+
+            threading.Thread(target=run_fallback, daemon=True).start()
+
+        try:
+            osd_obj = self._session_bus.get_object("org.kde.plasmashell", "/org/kde/osdService")
+            osd_iface = dbus.Interface(osd_obj, "org.kde.osdService")
+            osd_iface.brightnessChanged(
+                dbus.Int32(pct),
+                reply_handler=lambda *_: None,
+                error_handler=fallback_osd,
+            )
+        except Exception:
+            fallback_osd()
+
+    def _apply_all_monitors_brightness_locked(self, delta_pct: int | None, abs_pct: int | None) -> tuple[int, list[dict], str]:
+        updated: list[dict] = []
+        vals: list[int] = []
+        parts: list[str] = []
+        for m in self._monitors_cache:
+            cur = int(m.get("brightness", -1))
+            if cur < 0:
+                continue
+            if abs_pct is not None:
+                new_b = max(0, min(100, int(abs_pct)))
+            else:
+                new_b = max(0, min(100, cur + int(delta_pct or 0)))
+            m["brightness"] = new_b
+            mid = str(m.get("id", ""))
+            if mid:
+                self._pending_bri_targets[mid] = new_b
+            vals.append(new_b)
+            name = str(m.get("name", "Display"))
+            parts.append(f"{name}: {new_b}%")
+            updated.append({"id": mid, "name": name, "brightness": new_b})
+        avg_pct = int(round(sum(vals) / len(vals))) if vals else 0
+        summary = " | ".join(parts) if parts else f"{avg_pct}%"
+        return avg_pct, updated, summary
+
+    @dbus.service.method(IFACE_NAME, in_signature="ib", out_signature="s")
+    def AdjustAllMonitorsBrightness(self, delta_pct: int, show_osd: bool) -> str:
+        with self._monitors_lock:
+            empty = len(self._monitors_cache) == 0
+        if empty:
+            fresh = monitor_control.get_all_monitors_state(include_internal=False, brightness_only=True)
+            with self._monitors_lock:
+                self._monitors_cache = fresh
+
+        with self._monitors_lock:
+            avg_pct, updated, summary = self._apply_all_monitors_brightness_locked(int(delta_pct), None)
+            has_targets = bool(self._pending_bri_targets)
+
+        if has_targets:
+            self._schedule_manual_override = True
+            self._bri_flush_event.set()
+            if bool(show_osd):
+                self._show_brightness_osd(avg_pct, summary)
+        return json.dumps({"average": avg_pct, "monitors": updated})
+
+    @dbus.service.method(IFACE_NAME, in_signature="ib", out_signature="s")
+    def SetAllMonitorsBrightness(self, pct: int, show_osd: bool) -> str:
+        with self._monitors_lock:
+            empty = len(self._monitors_cache) == 0
+        if empty:
+            fresh = monitor_control.get_all_monitors_state(include_internal=False, brightness_only=True)
+            with self._monitors_lock:
+                self._monitors_cache = fresh
+
+        with self._monitors_lock:
+            avg_pct, updated, summary = self._apply_all_monitors_brightness_locked(None, int(pct))
+            has_targets = bool(self._pending_bri_targets)
+
+        if has_targets:
+            self._schedule_manual_override = True
+            self._bri_flush_event.set()
+            if bool(show_osd):
+                self._show_brightness_osd(avg_pct, summary)
+        return json.dumps({"average": avg_pct, "monitors": updated})
 
     # ------------------------------------------------------------------
     # D-Bus Methods: Scene Presets
@@ -1145,6 +1351,13 @@ class LGRGBService(dbus.service.Object):
                 "schedule_summary": ev["summary"],
                 "accessories": accessories.load_raw_config(),
                 "tvs": tv_control.load_tv_configs(),
+                "auto_profiles": self._auto_profiles.config,
+                "hdr_active": self._auto_profiles.hdr_active,
+                "active_trigger": self._auto_profiles.active_trigger,
+                "oled_care": self._oled_care.config,
+                "ha_bridge": self._ha_bridge.config,
+                "ha_bridge_connected": self._ha_bridge.connected,
+                "ha_bridge_error": self._ha_bridge.last_error,
             }
         )
 
@@ -1180,6 +1393,15 @@ class LGRGBService(dbus.service.Object):
                 tv_control.save_tv_configs(cfg["tvs"])
                 self._trigger_monitors_refresh()
 
+            if isinstance(cfg.get("auto_profiles"), dict):
+                self._auto_profiles.configure(cfg["auto_profiles"], self._session_bus)
+
+            if isinstance(cfg.get("oled_care"), dict):
+                self._oled_care.configure(cfg["oled_care"], dispatch_main=GLib.idle_add)
+
+            if isinstance(cfg.get("ha_bridge"), dict):
+                self._ha_bridge.configure(cfg["ha_bridge"])
+
             self._apply_keyboard_state(force=True)
             self._schedule_save_state()
             if self.schedule.get("enabled", False):
@@ -1187,6 +1409,234 @@ class LGRGBService(dbus.service.Object):
             return ""
         except Exception as exc:
             return str(exc)
+
+    @dbus.service.method(IFACE_NAME, in_signature="ssb", out_signature="")
+    def NotifyActiveWindow(self, app_class: str, title: str, is_fullscreen: bool) -> None:
+        self._auto_profiles.update_window(str(app_class), str(title), bool(is_fullscreen))
+
+    # ------------------------------------------------------------------
+    # Auto-Profiles (#1), Vobot Two-Way (#2), OLED Care (#4), HA MQTT (#6)
+    # ------------------------------------------------------------------
+
+    def _automation_periodic_tick(self) -> bool:
+        if not self._screen_locked:
+            self._auto_profiles.poll_tick(dispatch_main=GLib.idle_add)
+            self._oled_care.poll_fallback_tick(session_bus=self._session_bus)
+        return True
+
+    def _sync_telemetry_and_ha(self) -> None:
+        with self._monitors_lock:
+            mons = [dict(m) for m in self._monitors_cache]
+        vals = [int(m.get("brightness", 50)) for m in mons if int(m.get("brightness", -1)) >= 0]
+        avg_bri = int(round(sum(vals) / len(vals))) if vals else -1
+        sc_label = "ambient" if self.ambient else (self.active_scene or ("fade" if self.fading else "manual"))
+        self._accessories.set_vobot_telemetry(sc_label, avg_bri, display_power=self.power, push_now=True)
+
+        if self._ha_bridge.config.get("enabled"):
+            rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
+            kh, ks = (self.hue, self.saturation) if self.sync_keyboard else (self.kbd_hue, self.kbd_saturation)
+            krgb = self._hsv_to_rgb_tuple(kh, ks, self.kbd_brightness)
+            self._ha_bridge.update_state(
+                {
+                    "power": self.power,
+                    "brightness": self.brightness,
+                    "fading": self.fading,
+                    "ambient": self.ambient,
+                    "hex": f"{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}",
+                    "kbd_power": self.kbd_power,
+                    "kbd_brightness": self.kbd_brightness,
+                    "kbd_hex": f"{krgb[0]:02x}{krgb[1]:02x}{krgb[2]:02x}",
+                    "active_scene": self.active_scene,
+                },
+                monitors=mons,
+                scenes=list(self.scenes.keys()),
+            )
+
+    def _on_auto_profile_apply(self, action: str, cfg: dict) -> None:
+        if self._profile_snapshot is None:
+            self._profile_snapshot = {
+                "power": self.power,
+                "hue": self.hue,
+                "saturation": self.saturation,
+                "brightness": self.brightness,
+                "fading": self.fading,
+                "ambient": self.ambient,
+                "active_scene": self.active_scene,
+            }
+        act = str(action).strip().lower()
+        if act == "ambient":
+            self.SetAmbient(True)
+        elif act == "__hdr_d65__":
+            # Calibrated D65 ~6500K neutral white OLED bias light
+            self.SetAmbient(False)
+            self.SetFade(False, self.period, self.brightness)
+            self.SetPower(True)
+            self.SetHSV(35.0, 0.04, float(cfg.get("hdr_bias_brightness", 0.35)))
+        elif act in self.scenes:
+            self.ApplyScene(act)
+
+    def _on_auto_profile_restore(self) -> None:
+        snap = self._profile_snapshot
+        self._profile_snapshot = None
+        if not isinstance(snap, dict):
+            return
+        if snap.get("active_scene") and snap["active_scene"] in self.scenes:
+            self.ApplyScene(str(snap["active_scene"]))
+            return
+        self.SetAmbient(bool(snap.get("ambient", False)))
+        if not snap.get("ambient", False):
+            if snap.get("fading", False):
+                self.SetFade(True, self.period, float(snap.get("brightness", self.brightness)))
+            else:
+                self.SetPower(bool(snap.get("power", True)))
+                if snap.get("power", True):
+                    self.SetHSV(
+                        float(snap.get("hue", self.hue)),
+                        float(snap.get("saturation", self.saturation)),
+                        float(snap.get("brightness", self.brightness)),
+                    )
+
+    def _on_oled_idle_changed(self, is_idle: bool, cfg: dict) -> None:
+        if is_idle:
+            with self._monitors_lock:
+                self._idle_saved_bri = {
+                    str(m["id"]): int(m["brightness"])
+                    for m in self._monitors_cache
+                    if m.get("id") and int(m.get("brightness", -1)) >= 0
+                }
+                target_b = max(0, min(50, int(cfg.get("idle_brightness", 5))))
+                for m in self._monitors_cache:
+                    mid = str(m.get("id", ""))
+                    if mid in self._idle_saved_bri:
+                        m["brightness"] = target_b
+                        self._pending_bri_targets[mid] = target_b
+            if self._idle_saved_bri:
+                self._bri_flush_event.set()
+            if cfg.get("idle_tv_screen_off", True):
+                oled_care.sync_configured_tvs_power(False, full_standby=False)
+            if cfg.get("idle_rgb_off", True) and self.power and not self._screen_locked:
+                self._idle_saved_rgb_power = True
+                self._stop_fade_timer()
+                self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["off"])
+                self._accessories.suspend_all()
+        else:
+            if self._idle_saved_bri:
+                with self._monitors_lock:
+                    for m in self._monitors_cache:
+                        mid = str(m.get("id", ""))
+                        if mid in self._idle_saved_bri:
+                            orig = self._idle_saved_bri[mid]
+                            m["brightness"] = orig
+                            self._pending_bri_targets[mid] = orig
+                self._idle_saved_bri.clear()
+                self._bri_flush_event.set()
+            if cfg.get("idle_tv_screen_off", True):
+                oled_care.sync_configured_tvs_power(True, full_standby=False)
+            if self._idle_saved_rgb_power:
+                self._idle_saved_rgb_power = None
+                if self.power and not self._screen_locked:
+                    self._send_lg_cmd(lg_rgb.CONTROL_COMMANDS["on"])
+                    if self.fading:
+                        self._start_fade_timer()
+                    else:
+                        self._apply_display_hsv(force=True)
+                    rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
+                    self._accessories.restore_all(self.power, rgb)
+
+    def _on_vobot_command_threadsafe(self, msg: dict) -> None:
+        GLib.idle_add(self._handle_vobot_command, msg)
+
+    def _handle_vobot_command(self, msg: dict) -> bool:
+        cmd = str(msg.get("cmd", ""))
+        if cmd == "bri_delta":
+            delta = int(msg.get("delta", 5))
+            self.AdjustAllMonitorsBrightness(delta, True)
+        elif cmd == "cycle_scene":
+            keys = list(self.scenes.keys())
+            if keys:
+                cur_idx = keys.index(self.active_scene) if self.active_scene in keys else -1
+                nxt = keys[(cur_idx + 1) % len(keys)]
+                self.ApplyScene(nxt)
+                self._sync_telemetry_and_ha()
+        elif cmd == "toggle_power":
+            self.SetPower(not self.power)
+        return False
+
+    def _on_ha_bridge_command_threadsafe(self, key: str, payload: str) -> None:
+        GLib.idle_add(self._handle_ha_bridge_command, key, payload)
+
+    def _handle_ha_bridge_command(self, key: str, payload: str) -> bool:
+        try:
+            if key == "scene":
+                if payload in self.scenes:
+                    self.ApplyScene(payload)
+            elif key == "all_displays":
+                self.SetAllMonitorsBrightness(int(round(float(payload))), False)
+            elif key.startswith("display:"):
+                mid = key.split(":", 1)[1]
+                self.SetMonitorProperty(mid, "brightness", int(round(float(payload))))
+            elif key == "rgb":
+                cmd = json.loads(payload)
+                if "state" in cmd:
+                    want_on = str(cmd["state"]).upper() == "ON"
+                    if want_on != self.power:
+                        self.SetPower(want_on)
+                if "effect" in cmd:
+                    eff = str(cmd["effect"])
+                    if eff == "Ambient Mode":
+                        self.SetAmbient(True)
+                    elif eff == "Spectrum Fade":
+                        self.SetAmbient(False)
+                        self.SetFade(True, self.period, self.brightness)
+                    elif eff == "Solid":
+                        self.SetAmbient(False)
+                        self.SetFade(False, self.period, self.brightness)
+                new_h, new_s, new_b = self.hue, self.saturation, self.brightness
+                touch_hsv = False
+                if "brightness" in cmd:
+                    new_b = max(0.02, min(1.0, float(cmd["brightness"]) / 255.0))
+                    touch_hsv = True
+                if isinstance(cmd.get("color"), dict):
+                    c = cmd["color"]
+                    h01, s01, _v = colorsys.rgb_to_hsv(
+                        int(c.get("r", 0)) / 255.0,
+                        int(c.get("g", 0)) / 255.0,
+                        int(c.get("b", 0)) / 255.0,
+                    )
+                    new_h = h01 * 360.0
+                    # Invert logarithmic saturation so HA RGB maps accurately
+                    new_s = max(0.0, min(1.0, ((21.0 ** s01) - 1.0) / 20.0))
+                    touch_hsv = True
+                if touch_hsv and not self.ambient:
+                    if self.fading and "color" not in cmd:
+                        self.SetFade(True, self.period, new_b)
+                    else:
+                        self.SetHSV(new_h, new_s, new_b)
+            elif key == "kbd":
+                cmd = json.loads(payload)
+                if "state" in cmd:
+                    self.SetKeyboardPower(str(cmd["state"]).upper() == "ON")
+                kh, ks, kb = self.kbd_hue, self.kbd_saturation, self.kbd_brightness
+                touch = False
+                if "brightness" in cmd:
+                    kb = max(0.0, min(1.0, float(cmd["brightness"]) / 255.0))
+                    touch = True
+                if isinstance(cmd.get("color"), dict):
+                    c = cmd["color"]
+                    h01, s01, _v = colorsys.rgb_to_hsv(
+                        int(c.get("r", 0)) / 255.0,
+                        int(c.get("g", 0)) / 255.0,
+                        int(c.get("b", 0)) / 255.0,
+                    )
+                    kh, ks = h01 * 360.0, s01
+                    self.SetKeyboardSync(False)
+                    touch = True
+                if touch:
+                    self.SetKeyboardHSV(kh, ks, kb)
+        except Exception:
+            pass
+        self._sync_telemetry_and_ha()
+        return False
 
     @dbus.service.method(IFACE_NAME, in_signature="", out_signature="s")
     def DiscoverLanDevicesJson(self) -> str:

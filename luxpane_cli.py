@@ -44,6 +44,10 @@ def main() -> int:
     p_lock = sub.add_parser("lock-auto-off", help="Enable/disable automatic LED off on screen lock")
     p_lock.add_argument("state", choices=["on", "off"])
 
+    p_bri = sub.add_parser("brightness", help="Adjust or set all active displays brightness (e.g. +5, -5, 60)")
+    p_bri.add_argument("value", help="Relative delta (+5, -5) or absolute percentage (0..100)")
+    p_bri.add_argument("--no-osd", action="store_true", help="Suppress desktop brightness OSD")
+
     sub.add_parser("accessories", help="List configured WLED / Home Assistant accessories")
     sub.add_parser("reload-accessories", help="Reload ~/.config/luxpane/accessories.json")
 
@@ -83,6 +87,15 @@ def main() -> int:
         want = args.state == "on"
         iface.SetAutoOffOnLock(want)
         print(f"Lock-screen auto-off {'enabled' if want else 'disabled'}")
+        return 0
+    if args.cmd == "brightness":
+        raw = str(args.value).strip().rstrip("%")
+        show_osd = not bool(args.no_osd)
+        if raw.startswith(("+", "-")):
+            res = json.loads(str(iface.AdjustAllMonitorsBrightness(int(raw), show_osd)))
+        else:
+            res = json.loads(str(iface.SetAllMonitorsBrightness(int(raw), show_osd)))
+        print(json.dumps(res, indent=2))
         return 0
     if args.cmd == "accessories":
         print(json.dumps(json.loads(str(iface.GetAccessoriesJson())), indent=2))

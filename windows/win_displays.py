@@ -228,3 +228,68 @@ def set_windows_display_brightness(display: dict[str, Any], pct: int) -> str:
         except Exception as exc:
             return str(exc)
     return f"Unsupported backend: {backend}"
+
+
+def _set_dxva2_vcp(target_index: int, vcp_code: int, value: int) -> str:
+    if os.name != "nt":
+        return "Not running on Windows"
+    try:
+        user32 = ctypes.windll.user32
+        dxva2 = ctypes.windll.dxva2
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        class PHYSICAL_MONITOR(ctypes.Structure):
+            _fields_ = [("hPhysicalMonitor", ctypes.c_void_p), ("szPhysicalMonitorDescription", ctypes.c_wchar * 128)]
+
+        hmonitors: list[int] = []
+        MONITORENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(RECT), ctypes.c_ssize_t)
+
+        def cb(hmon, _hdc, _lprect, _lparam):
+            hmonitors.append(int(hmon))
+            return 1
+
+        user32.EnumDisplayMonitors(0, 0, MONITORENUMPROC(cb), 0)
+        idx = 0
+        for hmon in hmonitors:
+            cnt = ctypes.c_uint32(0)
+            if not dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR(ctypes.c_void_p(hmon), ctypes.byref(cnt)) or cnt.value == 0:
+                continue
+            arr = (PHYSICAL_MONITOR * cnt.value)()
+            if not dxva2.GetPhysicalMonitorsFromHMONITOR(ctypes.c_void_p(hmon), cnt.value, arr):
+                continue
+            try:
+                for i in range(cnt.value):
+                    if idx == target_index:
+                        ok = dxva2.SetVCPFeature(arr[i].hPhysicalMonitor, ctypes.c_ubyte(vcp_code), ctypes.c_uint32(value))
+                        return "" if ok else "SetVCPFeature failed"
+                    idx += 1
+            finally:
+                dxva2.DestroyPhysicalMonitors(cnt.value, arr)
+        return "Monitor index not found"
+    except Exception as exc:
+        return str(exc)
+
+
+def set_windows_display_power(display: dict[str, Any], on: bool) -> str:
+    backend = display.get("backend", "")
+    display["power"] = bool(on)
+    if backend == "dxva2":
+        # VESA MCCS VCP 0xD6: 0x01 = On, 0x04 = Standby
+        return _set_dxva2_vcp(int(display.get("index", 0)), 0xD6, 0x01 if on else 0x04)
+    if backend == "wmi":
+        if on:
+            return _set_wmi_internal(int(display.get("_saved_bri", 50)))
+        display["_saved_bri"] = int(display.get("brightness", 50))
+        return _set_wmi_internal(0)
+    if backend == "smart_tv":
+        try:
+            if display.get("tv_type") == "lg_webos":
+                tv_control.LGWebOSTV(display["tv_ip"], display["name"]).set_screen_power(bool(on))
+            else:
+                tv_control.SamsungTizenTV(display["tv_ip"], display["name"]).send_key("KEY_POWER")
+            return ""
+        except Exception as exc:
+            return str(exc)
+    return f"Unsupported backend: {backend}"

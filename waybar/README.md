@@ -26,4 +26,4 @@ sudo modprobe i2c-dev
 - **Left-click:** Toggles the frameless dark PyQt6 single-pane control popover (`desktop_ui/rgb_control_ui.py --toggle`). Pressing `Escape`, clicking outside, or left-clicking the module again closes it cleanly.
 - **Middle-click:** Toggles Hexagon RGB (and synced QMK keyboard) power on/off.
 - **Right-click:** Toggles Spectrum Fade mode on/off.
-- **Scroll wheel up / down:** Steps RGB brightness +/- 5%.
+- **Scroll wheel / trackpad two-finger scroll up / down:** Adjusts all active display brightnesses proportionally with native OSD (`smooth-scrolling-threshold: 1.0`).

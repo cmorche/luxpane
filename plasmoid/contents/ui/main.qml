@@ -61,6 +61,8 @@ PlasmoidItem {
     property bool kbdHsvPending: false
     property bool kbdBriInFlight: false
     property bool kbdBriPending: false
+    property bool scrollBriInFlight: false
+    property int scrollBriPending: 0
     property int cmdSeq: 0
 
     readonly property var qmkEffectsModel: [
@@ -167,6 +169,23 @@ PlasmoidItem {
                 return
             }
 
+            if (sourceName.indexOf("AdjustAllMonitorsBrightness") !== -1) {
+                root.scrollBriInFlight = false
+                if (!root.monDragActive && stdout.length > 0) {
+                    try {
+                        var sw = JSON.parse(stdout)
+                        var sp = JSON.parse(sw.data[0])
+                        if (sp && sp.monitors && sp.monitors.length > 0) {
+                            root.monitors = sp.monitors
+                        }
+                    } catch (e) {}
+                }
+                if (root.scrollBriPending !== 0) {
+                    scrollFlushTimer.restart()
+                }
+                return
+            }
+
             if (stderr.length > 0) {
                 if (sourceName.indexOf("SetMonitorProperty") !== -1) {
                     root.monError = stderr
@@ -226,6 +245,23 @@ PlasmoidItem {
 
     function refreshMonitors(force) {
         dbusCall("GetAllMonitorsJson b " + (force ? "true" : "false"))
+    }
+
+    function queueMonitorScrollDelta(stepPct) {
+        root.scrollBriPending += stepPct
+        if (!root.scrollBriInFlight && !scrollFlushTimer.running) {
+            scrollFlushTimer.restart()
+        }
+    }
+
+    function flushMonitorScrollDelta() {
+        if (root.scrollBriInFlight || root.scrollBriPending === 0) {
+            return
+        }
+        var delta = root.scrollBriPending
+        root.scrollBriPending = 0
+        root.scrollBriInFlight = true
+        dbusCall("AdjustAllMonitorsBrightness ib " + delta + " true")
     }
 
     function sendPower(val) {
@@ -306,6 +342,11 @@ PlasmoidItem {
     function sendDisplayBrightness(monId, pct) {
         root.monError = ""
         dbusCall("SetMonitorProperty ssi " + quoteShellArg(monId) + " 'brightness' " + Math.round(pct))
+    }
+
+    function sendDisplayPower(monId, isOn) {
+        root.monError = ""
+        dbusCall("SetMonitorProperty ssi " + quoteShellArg(monId) + " 'power' " + (isOn ? 1 : 0))
     }
 
     function sendAmbient(enabled) {
@@ -403,6 +444,13 @@ PlasmoidItem {
     }
 
     Timer {
+        id: scrollFlushTimer
+        interval: 28
+        repeat: false
+        onTriggered: root.flushMonitorScrollDelta()
+    }
+
+    Timer {
         id: fadePollTimer
         interval: 1000
         repeat: true
@@ -432,6 +480,42 @@ PlasmoidItem {
     compactRepresentation: MouseArea {
         id: compactMouse
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+        property real wheelAccum: 0.0
+
+        Timer {
+            id: wheelResetTimer
+            interval: 600
+            repeat: false
+            onTriggered: compactMouse.wheelAccum = 0.0
+        }
+
+        WheelHandler {
+            id: compactWheelHandler
+            orientation: Qt.Vertical | Qt.Horizontal
+            acceptedButtons: Qt.NoButton
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: function(wheel) {
+                var raw = 0.0
+                if (wheel.angleDelta.y !== 0 || wheel.angleDelta.x !== 0) {
+                    raw = (wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : -wheel.angleDelta.x)
+                } else if (wheel.pixelDelta.y !== 0 || wheel.pixelDelta.x !== 0) {
+                    raw = (wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : -wheel.pixelDelta.x) * 8.0
+                }
+                if (wheel.inverted) {
+                    raw = -raw
+                }
+                // 120 angleDelta = 1 mouse detent = 5% brightness (24 units = 1% smooth trackpad step)
+                compactMouse.wheelAccum += raw
+                var stepPct = Math.trunc(compactMouse.wheelAccum / 24.0)
+                if (stepPct !== 0) {
+                    compactMouse.wheelAccum -= (stepPct * 24.0)
+                    root.queueMonitorScrollDelta(stepPct)
+                }
+                wheelResetTimer.restart()
+                wheel.accepted = true
+            }
+        }
+
         onClicked: function(mouse) {
             if (mouse.button === Qt.MiddleButton) {
                 root.sendPower(!root.powerOn)
@@ -1072,12 +1156,16 @@ PlasmoidItem {
                     spacing: Kirigami.Units.smallSpacing
 
                     property int localBri: (modelData.brightness !== undefined && modelData.brightness >= 0) ? modelData.brightness : 50
+                    property bool localPower: (modelData.power !== undefined) ? !!modelData.power : true
 
                     Connections {
                         target: root
                         function onMonitorsChanged() {
                             if (!dispSlider.pressed && modelData.brightness !== undefined && modelData.brightness >= 0) {
                                 dispSection.localBri = modelData.brightness
+                            }
+                            if (modelData.power !== undefined) {
+                                dispSection.localPower = !!modelData.power
                             }
                         }
                     }
@@ -1099,11 +1187,27 @@ PlasmoidItem {
                             text: modelData.name || "Display"
                             font.bold: true
                             elide: Text.ElideRight
+                            opacity: dispSection.localPower ? 1.0 : 0.55
                             Layout.fillWidth: true
                         }
                         PlasmaComponents.Label {
                             text: dispSection.localBri + "%"
                             opacity: 0.8
+                        }
+                        PlasmaComponents.ToolButton {
+                            icon.name: "system-shutdown"
+                            checkable: true
+                            checked: dispSection.localPower
+                            display: PlasmaComponents.AbstractButton.IconOnly
+                            implicitWidth: Kirigami.Units.iconSizes.smallMedium + 6
+                            implicitHeight: Kirigami.Units.iconSizes.smallMedium + 6
+                            opacity: dispSection.localPower ? 1.0 : 0.45
+                            PlasmaComponents.ToolTip.visible: hovered
+                            PlasmaComponents.ToolTip.text: dispSection.localPower ? "Turn display off / standby" : "Wake display"
+                            onClicked: {
+                                dispSection.localPower = !dispSection.localPower
+                                root.sendDisplayPower(modelData.id, dispSection.localPower)
+                            }
                         }
                     }
 

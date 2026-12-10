@@ -51,8 +51,11 @@ from PyQt6.QtWidgets import (
 )
 
 import accessories  # noqa: E402
+import auto_profiles  # noqa: E402
+import ha_mqtt_bridge  # noqa: E402
 import lg_rgb  # noqa: E402
 import luxpane_paths  # noqa: E402
+import oled_care  # noqa: E402
 import philips_hue  # noqa: E402
 import schedule_solar  # noqa: E402
 import tv_control  # noqa: E402
@@ -152,11 +155,12 @@ def is_windows_autostart_enabled() -> bool:
 
 
 class WinSessionLockFilter(QAbstractNativeEventFilter):
-    """Detects Windows Win+L session lock/unlock via WM_WTSSESSION_CHANGE."""
+    """Detects Windows Win+L session lock/unlock (WM_WTSSESSION_CHANGE) and global hotkeys (WM_HOTKEY)."""
 
-    def __init__(self, on_lock_changed) -> None:
+    def __init__(self, on_lock_changed, on_hotkey=None) -> None:
         super().__init__()
         self._cb = on_lock_changed
+        self._hotkey_cb = on_hotkey
 
     def nativeEventFilter(self, event_type, message):
         if os.name == "nt" and event_type == b"windows_generic_MSG":
@@ -167,9 +171,156 @@ class WinSessionLockFilter(QAbstractNativeEventFilter):
                         self._cb(True)
                     elif msg.wParam == WTS_SESSION_UNLOCK:
                         self._cb(False)
+                elif msg.message == 0x0312 and self._hotkey_cb is not None:  # WM_HOTKEY
+                    self._hotkey_cb(int(msg.wParam))
             except Exception:
                 pass
         return False, 0
+
+
+class BrightnessOsdWindow(QWidget):
+    """Frameless Windows 11-style brightness OSD pill for tray scroll and hotkeys."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFixedSize(280, 54)
+        self._pct = 50
+        self._label = "Displays"
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.setInterval(1350)
+        self._hide_timer.timeout.connect(self.hide)
+
+    def show_osd(self, pct: int, label: str = "Displays") -> None:
+        self._pct = max(0, min(100, int(pct)))
+        self._label = label
+        screen = QGuiApplication.primaryScreen()
+        if screen:
+            geo = screen.availableGeometry()
+            x = geo.left() + (geo.width() - self.width()) // 2
+            y = geo.bottom() - self.height() - 28
+            self.move(x, y)
+        self.update()
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self._hide_timer.start()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(QColor(65, 75, 96, 220))
+        p.setBrush(QColor(21, 24, 32, 238))
+        p.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), 12, 12)
+
+        p.setPen(QColor("#e5e9f0"))
+        font = p.font()
+        font.setPointSize(9)
+        font.setBold(True)
+        p.setFont(font)
+        p.drawText(16, 22, self._label)
+        p.drawText(self.width() - 52, 22, f"{self._pct}%")
+
+        bar_x, bar_y, bar_w, bar_h = 16, 33, self.width() - 32, 8
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#2c3344"))
+        p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 4, 4)
+        fill_w = max(0.0, (self._pct / 100.0) * bar_w)
+        if fill_w > 0:
+            p.setBrush(QColor("#38bdf8"))
+            p.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 4, 4)
+        p.end()
+
+
+class WinTrayWheelHook(QWidget):
+    """Intercepts mouse wheel and Precision Touchpad two-finger scroll over Windows system tray."""
+
+    delta_sig = pyqtSignal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._hook = 0
+        self._proc_ref = None
+        self._accum = 0.0
+        self._last_tick = 0.0
+
+    def install(self) -> None:
+        if os.name != "nt":
+            return
+        try:
+            import ctypes.wintypes as wt
+
+            class POINT(ctypes.Structure):
+                _fields_ = [("x", wt.LONG), ("y", wt.LONG)]
+
+            class MSLLHOOKSTRUCT(ctypes.Structure):
+                _fields_ = [
+                    ("pt", POINT),
+                    ("mouseData", wt.DWORD),
+                    ("flags", wt.DWORD),
+                    ("time", wt.DWORD),
+                    ("dwExtraInfo", ctypes.c_size_t),
+                ]
+
+            user32 = ctypes.windll.user32
+            HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+
+            def is_over_tray(pt: POINT) -> bool:
+                hwnd = user32.WindowFromPoint(pt)
+                buf = ctypes.create_unicode_buffer(64)
+                cur = hwnd
+                for _ in range(5):
+                    if not cur:
+                        break
+                    user32.GetClassNameW(cur, buf, 64)
+                    cls = buf.value
+                    if cls in ("TrayNotifyWnd", "NotifyIconOverflowWindow"):
+                        return True
+                    cur = user32.GetParent(cur)
+                return False
+
+            def low_level_mouse_proc(n_code: int, w_param: int, l_param: int) -> int:
+                if n_code >= 0 and w_param in (0x020A, 0x020E):  # WM_MOUSEWHEEL / WM_MOUSEHWHEEL
+                    try:
+                        info = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                        if is_over_tray(info.pt):
+                            raw = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
+                            if w_param == 0x020E:
+                                raw = -raw
+                            now = time.monotonic()
+                            if now - self._last_tick > 0.6:
+                                self._accum = 0.0
+                            self._last_tick = now
+                            self._accum += float(raw)
+                            step = int(self._accum / 24.0)
+                            if step != 0:
+                                self._accum -= step * 24.0
+                                self.delta_sig.emit(step)
+                            return 1
+                    except Exception:
+                        pass
+                return user32.CallNextHookEx(self._hook, n_code, w_param, l_param)
+
+            self._proc_ref = HOOKPROC(low_level_mouse_proc)
+            self._hook = user32.SetWindowsHookExW(14, self._proc_ref, 0, 0)  # WH_MOUSE_LL = 14
+        except Exception:
+            self._hook = 0
+
+    def uninstall(self) -> None:
+        if os.name == "nt" and self._hook:
+            try:
+                ctypes.windll.user32.UnhookWindowsHookEx(self._hook)
+            except Exception:
+                pass
+            self._hook = 0
 
 
 class RainbowBar(QWidget):
@@ -401,6 +552,57 @@ class WinSettingsDialog(QWidget):
         tvv.addLayout(tb)
         layout.addWidget(grp_t)
 
+        # Auto-Profiles (#1)
+        grp_ap = QGroupBox("Per-App, Fullscreen && HDR Auto-Profiles")
+        apf = QFormLayout(grp_ap)
+        self._ap_en = QCheckBox("Enable automatic per-app, fullscreen && HDR profiles")
+        apf.addRow("", self._ap_en)
+        self._ap_hdr = QCheckBox("Detect Windows HDR && apply D65 6500K OLED bias light")
+        apf.addRow("", self._ap_hdr)
+        self._ap_fs = QComboBox()
+        for lbl, val in (("None", ""), ("Ambient Mode", "ambient"), ("Night", "night"), ("Dark", "dark"), ("Focus", "focus")):
+            self._ap_fs.addItem(lbl, val)
+        apf.addRow("Fullscreen Action:", self._ap_fs)
+        layout.addWidget(grp_ap)
+
+        # OLED Care & TV Power Sync (#4)
+        grp_oc = QGroupBox("OLED Care && Smart TV Wake/Sleep Sync")
+        ocf = QFormLayout(grp_oc)
+        self._oc_en = QCheckBox("Enable OLED Idle Dimmer / Blackout")
+        ocf.addRow("", self._oc_en)
+        oc_row = QHBoxLayout()
+        self._oc_min = QSpinBox()
+        self._oc_min.setRange(1, 120)
+        self._oc_min.setSuffix(" min")
+        self._oc_bri = QSpinBox()
+        self._oc_bri.setRange(0, 50)
+        self._oc_bri.setSuffix("%")
+        oc_row.addWidget(QLabel("After:"))
+        oc_row.addWidget(self._oc_min)
+        oc_row.addWidget(QLabel("Dim To:"))
+        oc_row.addWidget(self._oc_bri)
+        ocf.addRow("Idle Dimmer:", oc_row)
+        self._oc_tv = QCheckBox("Auto Wake (WoL + SSAP) && Sleep paired Smart TVs with PC Lock")
+        ocf.addRow("", self._oc_tv)
+        layout.addWidget(grp_oc)
+
+        # Home Assistant Two-Way MQTT Discovery (#6)
+        grp_hb = QGroupBox("Home Assistant Two-Way MQTT Discovery")
+        hbf = QFormLayout(grp_hb)
+        self._hb_en = QCheckBox("Expose monitors, RGB, keyboard && scenes to Home Assistant")
+        hbf.addRow("", self._hb_en)
+        self._hb_host = QLineEdit()
+        self._hb_host.setPlaceholderText("192.168.1.20")
+        hbf.addRow("MQTT Broker Host:", self._hb_host)
+        self._hb_user = QLineEdit()
+        self._hb_user.setPlaceholderText("MQTT Username (optional)")
+        hbf.addRow("MQTT Username:", self._hb_user)
+        self._hb_pass = QLineEdit()
+        self._hb_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self._hb_pass.setPlaceholderText("MQTT Password (optional)")
+        hbf.addRow("MQTT Password:", self._hb_pass)
+        layout.addWidget(grp_hb)
+
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
 
@@ -429,6 +631,22 @@ class WinSettingsDialog(QWidget):
         self._day_b.setValue(int(sc.get("day_brightness", 75)))
         self._night_b.setValue(int(sc.get("night_brightness", 30)))
         self._warm_rgb.setChecked(bool(sc.get("warm_rgb_at_night", False)))
+        ap = self._engine.auto_profiles_cfg
+        self._ap_en.setChecked(bool(ap.get("enabled", False)))
+        self._ap_hdr.setChecked(bool(ap.get("hdr_auto_enabled", True)))
+        fidx = self._ap_fs.findData(str(ap.get("fullscreen_scene", "")))
+        if fidx >= 0:
+            self._ap_fs.setCurrentIndex(fidx)
+        oc = self._engine.oled_care_cfg
+        self._oc_en.setChecked(bool(oc.get("idle_enabled", False)))
+        self._oc_min.setValue(int(oc.get("idle_minutes", 5)))
+        self._oc_bri.setValue(int(oc.get("idle_brightness", 5)))
+        self._oc_tv.setChecked(bool(oc.get("tv_power_sync", False)))
+        hb = self._engine.ha_bridge_cfg
+        self._hb_en.setChecked(bool(hb.get("enabled", False)))
+        self._hb_host.setText(str(hb.get("host", "")))
+        self._hb_user.setText(str(hb.get("username", "")))
+        self._hb_pass.setText(str(hb.get("password", "")))
         self._refresh_lists()
 
     def _refresh_lists(self) -> None:
@@ -636,6 +854,31 @@ class WinSettingsDialog(QWidget):
         )
         accessories.save_raw_config(self._accessories)
         tv_control.save_tv_configs(self._tvs)
+        self._engine.auto_profiles_cfg.update(
+            {
+                "enabled": self._ap_en.isChecked(),
+                "hdr_auto_enabled": self._ap_hdr.isChecked(),
+                "hdr_bias_d65": self._ap_hdr.isChecked(),
+                "fullscreen_scene": str(self._ap_fs.currentData()),
+            }
+        )
+        self._engine.oled_care_cfg.update(
+            {
+                "idle_enabled": self._oc_en.isChecked(),
+                "idle_minutes": int(self._oc_min.value()),
+                "idle_brightness": int(self._oc_bri.value()),
+                "tv_power_sync": self._oc_tv.isChecked(),
+            }
+        )
+        self._engine.ha_bridge_cfg.update(
+            {
+                "enabled": self._hb_en.isChecked(),
+                "host": self._hb_host.text().strip(),
+                "username": self._hb_user.text().strip(),
+                "password": self._hb_pass.text(),
+            }
+        )
+        self._engine.apply_automation_configs()
         self._engine.accessories.reload()
         self._engine.save_state()
         self._on_saved()
@@ -659,7 +902,11 @@ class LuxPaneWinEngine:
         self.kbd_bri = 0.65
         self.auto_off_lock = True
         self.locked = False
+        self.active_scene = ""
         self.schedule = dict(schedule_solar.DEFAULT_SCHEDULE)
+        self.auto_profiles_cfg = auto_profiles.merge_auto_profiles_config(None)
+        self.oled_care_cfg = oled_care.merge_oled_care_config(None)
+        self.ha_bridge_cfg = ha_mqtt_bridge.merge_ha_bridge_config(None)
 
         self.lg = win_hid.WinLGRGBDevice()
         self.kbd = win_hid.WinQMKKeyboard()
@@ -668,7 +915,18 @@ class LuxPaneWinEngine:
         self._mode_active = False
         self._kbd_solid = False
         self._smooth_rgb = [0.0, 0.0, 0.0]
+        self._auto_profiles_ctrl: auto_profiles.AutoProfileController | None = None
+        self._oled_care_mgr: oled_care.OledCareManager | None = None
+        self._ha_bridge: ha_mqtt_bridge.HomeAssistantMqttBridge | None = None
         self._load_state()
+
+    def apply_automation_configs(self) -> None:
+        if self._auto_profiles_ctrl is not None:
+            self._auto_profiles_ctrl.configure(self.auto_profiles_cfg)
+        if self._oled_care_mgr is not None:
+            self._oled_care_mgr.configure(self.oled_care_cfg)
+        if self._ha_bridge is not None:
+            self._ha_bridge.configure(self.ha_bridge_cfg)
 
     def _load_state(self) -> None:
         try:
@@ -685,6 +943,12 @@ class LuxPaneWinEngine:
                 self.auto_off_lock = bool(d.get("auto_off_lock", True))
                 if isinstance(d.get("schedule"), dict):
                     self.schedule.update(d["schedule"])
+                if isinstance(d.get("auto_profiles"), dict):
+                    self.auto_profiles_cfg = auto_profiles.merge_auto_profiles_config(d["auto_profiles"])
+                if isinstance(d.get("oled_care"), dict):
+                    self.oled_care_cfg = oled_care.merge_oled_care_config(d["oled_care"])
+                if isinstance(d.get("ha_bridge"), dict):
+                    self.ha_bridge_cfg = ha_mqtt_bridge.merge_ha_bridge_config(d["ha_bridge"])
         except Exception:
             pass
 
@@ -705,6 +969,9 @@ class LuxPaneWinEngine:
                         "kbd_bri": round(self.kbd_bri, 3),
                         "auto_off_lock": self.auto_off_lock,
                         "schedule": self.schedule,
+                        "auto_profiles": self.auto_profiles_cfg,
+                        "oled_care": self.oled_care_cfg,
+                        "ha_bridge": self.ha_bridge_cfg,
                     },
                     indent=2,
                 ),
@@ -910,6 +1177,21 @@ class WindowsFlyoutWindow(QWidget):
         cfg_btn.clicked.connect(self._open_settings)
         root.addWidget(cfg_btn)
 
+    def _make_power_icon(self, on: bool) -> QIcon:
+        pix = QPixmap(16, 16)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = p.pen()
+        pen.setColor(QColor("#38bdf8") if on else QColor("#64748b"))
+        pen.setWidthF(1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawArc(QRectF(3.0, 3.5, 10.0, 10.0), 125 * 16, 290 * 16)
+        p.drawLine(8, 2, 8, 7)
+        p.end()
+        return QIcon(pix)
+
     def refresh_displays(self) -> None:
         self.engine.displays = win_displays.list_windows_displays()
         while self._disp_lay.count():
@@ -926,8 +1208,17 @@ class WindowsFlyoutWindow(QWidget):
             nl.setStyleSheet("font-weight: bold;")
             vl = QLabel(f"{disp['brightness']}%")
             vl.setProperty("muted", True)
+            mon_on = bool(disp.get("power", True))
+            pbtn = QPushButton()
+            pbtn.setCheckable(True)
+            pbtn.setChecked(mon_on)
+            pbtn.setFixedSize(24, 24)
+            pbtn.setToolTip("Toggle display power (VCP 0xD6 / TV Screen Power)")
+            pbtn.setIcon(self._make_power_icon(mon_on))
+            pbtn.setStyleSheet("QPushButton { border: 1px solid #333a4a; border-radius: 5px; padding: 0px; }")
             hr.addWidget(nl, 1)
             hr.addWidget(vl)
+            hr.addWidget(pbtn)
             cl.addLayout(hr)
             sl = QSlider(Qt.Orientation.Horizontal)
             sl.setRange(0, 100)
@@ -936,18 +1227,22 @@ class WindowsFlyoutWindow(QWidget):
             deb.setSingleShot(True)
             deb.setInterval(75)
 
-            def make_cb(d_obj, lbl, slider, timer):
+            def make_cb(d_obj, lbl, slider, timer, btn):
                 def on_v(v):
                     lbl.setText(f"{v}%")
                     d_obj["brightness"] = v
                     timer.start()
                 def on_commit():
                     threading.Thread(target=win_displays.set_windows_display_brightness, args=(d_obj, slider.value()), daemon=True).start()
-                return on_v, on_commit
+                def on_pwr(checked):
+                    btn.setIcon(self._make_power_icon(checked))
+                    threading.Thread(target=win_displays.set_windows_display_power, args=(d_obj, checked), daemon=True).start()
+                return on_v, on_commit, on_pwr
 
-            ov, oc = make_cb(disp, vl, sl, deb)
+            ov, oc, op = make_cb(disp, vl, sl, deb, pbtn)
             sl.valueChanged.connect(ov)
             deb.timeout.connect(oc)
+            pbtn.toggled.connect(op)
             cl.addWidget(sl)
             self._disp_lay.addWidget(card)
         self.adjustSize()
@@ -1144,17 +1439,76 @@ def main() -> int:
         open_settings_cb=open_settings,
     )
 
-    # Register Windows Win+L session lock listener
+    # Register Windows Win+L session lock listener, tray scroll hook, and global hotkeys (Ctrl+Alt+Up/Down)
+    osd_win = BrightnessOsdWindow()
+    bri_targets: dict[str, tuple[dict, int]] = {}
+    bri_lock = threading.Lock()
+    bri_event = threading.Event()
+
+    def bri_worker() -> None:
+        while True:
+            bri_event.wait()
+            time.sleep(0.03)
+            bri_event.clear()
+            with bri_lock:
+                batch = list(bri_targets.values())
+                bri_targets.clear()
+            for disp, val in batch:
+                try:
+                    win_displays.set_windows_display_brightness(disp, val)
+                except Exception:
+                    pass
+
+    threading.Thread(target=bri_worker, daemon=True).start()
+
+    def adjust_all_displays_brightness(delta_pct: int) -> None:
+        if not engine.displays:
+            engine.displays = win_displays.list_windows_displays()
+        if not engine.displays:
+            return
+        vals: list[int] = []
+        with bri_lock:
+            for d in engine.displays:
+                cur = int(d.get("brightness", 50))
+                if cur < 0:
+                    continue
+                nb = max(0, min(100, cur + int(delta_pct)))
+                d["brightness"] = nb
+                bri_targets[str(d.get("id", id(d)))] = (d, nb)
+                vals.append(nb)
+        if vals:
+            bri_event.set()
+            avg = int(round(sum(vals) / len(vals)))
+            osd_win.show_osd(avg, "Displays")
+            if flyout.isVisible():
+                flyout.refresh_displays()
+
     lock_filter = None
+    tray_wheel_hook = WinTrayWheelHook()
+    tray_wheel_hook.delta_sig.connect(adjust_all_displays_brightness)
     if os.name == "nt":
         def on_lock(is_locked: bool) -> None:
             engine.locked = is_locked
             engine.apply_rgb(force=True)
+            if engine.oled_care_cfg.get("tv_power_sync", False):
+                oled_care.sync_configured_tvs_power(not is_locked, full_standby=False)
 
-        lock_filter = WinSessionLockFilter(on_lock)
+        def on_hotkey(hk_id: int) -> None:
+            if hk_id == 101:
+                adjust_all_displays_brightness(5)
+            elif hk_id == 102:
+                adjust_all_displays_brightness(-5)
+
+        lock_filter = WinSessionLockFilter(on_lock, on_hotkey=on_hotkey)
         app.installNativeEventFilter(lock_filter)
+        tray_wheel_hook.install()
+        app.aboutToQuit.connect(tray_wheel_hook.uninstall)
         try:
-            ctypes.windll.wtsapi32.WTSRegisterSessionNotification(int(flyout.winId()), 0)
+            hwnd = int(flyout.winId())
+            ctypes.windll.wtsapi32.WTSRegisterSessionNotification(hwnd, 0)
+            # MOD_ALT (0x0001) | MOD_CONTROL (0x0002) | MOD_NOREPEAT (0x4000) = 0x4003 (repeat desirable: 0x0003)
+            ctypes.windll.user32.RegisterHotKey(hwnd, 101, 0x0003, 0x26)  # Ctrl+Alt+Up
+            ctypes.windll.user32.RegisterHotKey(hwnd, 102, 0x0003, 0x28)  # Ctrl+Alt+Down
         except Exception:
             pass
 
@@ -1200,6 +1554,128 @@ def main() -> int:
     sched_timer.setInterval(60000)
     sched_timer.timeout.connect(sched_tick)
     sched_timer.start()
+
+    # Wire Auto-Profiles (#1), Two-Way Vobot (#2), OLED Care (#4), and HA MQTT Discovery (#6)
+    win_idle_saved: dict[str, int] = {}
+    win_prof_snap: list[dict | None] = [None]
+
+    def on_win_auto_apply(action: str, cfg: dict) -> None:
+        if win_prof_snap[0] is None:
+            win_prof_snap[0] = {
+                "power": engine.power, "hue": engine.hue, "sat": engine.sat, "bri": engine.bri,
+                "fading": engine.fading, "ambient": engine.ambient,
+            }
+        act = str(action).lower()
+        if act == "ambient":
+            engine.fading = False
+            engine.ambient = True
+        elif act == "__hdr_d65__":
+            engine.fading = False
+            engine.ambient = False
+            engine.power = True
+            engine.hue, engine.sat, engine.bri = 35.0, 0.04, float(cfg.get("hdr_bias_brightness", 0.35))
+            engine.apply_rgb(force=True)
+        elif act in SCENES:
+            flyout._apply_scene(act)
+
+    def on_win_auto_restore() -> None:
+        sn = win_prof_snap[0]
+        win_prof_snap[0] = None
+        if isinstance(sn, dict):
+            engine.power = bool(sn["power"])
+            engine.hue = float(sn["hue"])
+            engine.sat = float(sn["sat"])
+            engine.bri = float(sn["bri"])
+            engine.fading = bool(sn["fading"])
+            engine.ambient = bool(sn["ambient"])
+            engine.apply_rgb(force=True)
+
+    def on_win_oled_idle(is_idle: bool, cfg: dict) -> None:
+        if is_idle:
+            win_idle_saved.clear()
+            tb = max(0, min(50, int(cfg.get("idle_brightness", 5))))
+            for d in engine.displays or win_displays.list_windows_displays():
+                win_idle_saved[str(d.get("id", ""))] = int(d.get("brightness", 50))
+                threading.Thread(target=win_displays.set_windows_display_brightness, args=(d, tb), daemon=True).start()
+            if cfg.get("idle_tv_screen_off", True):
+                oled_care.sync_configured_tvs_power(False, full_standby=False)
+        else:
+            for d in engine.displays:
+                orig = win_idle_saved.get(str(d.get("id", "")))
+                if orig is not None:
+                    threading.Thread(target=win_displays.set_windows_display_brightness, args=(d, orig), daemon=True).start()
+            win_idle_saved.clear()
+            if cfg.get("idle_tv_screen_off", True):
+                oled_care.sync_configured_tvs_power(True, full_standby=False)
+
+    def on_win_ha_cmd(key: str, payload: str) -> None:
+        def apply_main() -> None:
+            try:
+                if key == "scene" and payload in SCENES:
+                    flyout._apply_scene(payload)
+                elif key == "all_displays":
+                    pct = max(0, min(100, int(round(float(payload)))))
+                    for d in engine.displays or win_displays.list_windows_displays():
+                        d["brightness"] = pct
+                        threading.Thread(target=win_displays.set_windows_display_brightness, args=(d, pct), daemon=True).start()
+                elif key == "rgb":
+                    c = json.loads(payload)
+                    if "state" in c:
+                        engine.power = str(c["state"]).upper() == "ON"
+                    if "brightness" in c:
+                        engine.bri = max(0.02, min(1.0, float(c["brightness"]) / 255.0))
+                    if isinstance(c.get("color"), dict):
+                        h01, s01, _v = colorsys.rgb_to_hsv(
+                            int(c["color"].get("r", 0)) / 255.0,
+                            int(c["color"].get("g", 0)) / 255.0,
+                            int(c["color"].get("b", 0)) / 255.0,
+                        )
+                        engine.hue = h01 * 360.0
+                        engine.sat = max(0.0, min(1.0, ((21.0 ** s01) - 1.0) / 20.0))
+                    engine.apply_rgb(force=True)
+                    flyout.refresh_ui()
+            except Exception:
+                pass
+        QTimer.singleShot(0, apply_main)
+
+    engine._auto_profiles_ctrl = auto_profiles.AutoProfileController(on_win_auto_apply, on_win_auto_restore)
+    engine._oled_care_mgr = oled_care.OledCareManager(on_win_oled_idle)
+    engine._ha_bridge = ha_mqtt_bridge.HomeAssistantMqttBridge(on_win_ha_cmd)
+    engine.apply_automation_configs()
+
+    def on_win_vobot_cmd(msg: dict) -> None:
+        cmd = str(msg.get("cmd", ""))
+        if cmd == "bri_delta":
+            QTimer.singleShot(0, lambda d=int(msg.get("delta", 5)): adjust_all_displays_brightness(d))
+        elif cmd == "cycle_scene":
+            keys = list(SCENES.keys())
+            nxt = keys[(keys.index(engine.active_scene) + 1) % len(keys)] if engine.active_scene in keys else keys[0]
+            engine.active_scene = nxt
+            QTimer.singleShot(0, lambda s=nxt: flyout._apply_scene(s))
+
+    engine.accessories.start_vobot_reverse_listener(on_win_vobot_cmd)
+
+    def auto_tick() -> None:
+        if not engine.locked:
+            engine._auto_profiles_ctrl.poll_tick(dispatch_main=lambda fn: QTimer.singleShot(0, fn))
+            engine._oled_care_mgr.poll_fallback_tick()
+        vals = [int(d.get("brightness", 50)) for d in engine.displays if int(d.get("brightness", -1)) >= 0]
+        avg_b = int(round(sum(vals) / len(vals))) if vals else -1
+        engine.accessories.set_vobot_telemetry(engine.active_scene or "manual", avg_b, engine.power, push_now=False)
+        if engine.ha_bridge_cfg.get("enabled"):
+            rgb = hsv_to_rgb(engine.hue, engine.sat, engine.bri)
+            engine._ha_bridge.update_state(
+                {"power": engine.power, "brightness": engine.bri, "fading": engine.fading, "ambient": engine.ambient,
+                 "hex": f"{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}", "kbd_power": engine.kbd_power,
+                 "kbd_brightness": engine.kbd_bri, "active_scene": engine.active_scene},
+                monitors=engine.displays,
+                scenes=list(SCENES.keys()),
+            )
+
+    auto_timer = QTimer()
+    auto_timer.setInterval(3500)
+    auto_timer.timeout.connect(auto_tick)
+    auto_timer.start()
 
     # Tray context menu
     menu = QMenu()

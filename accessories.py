@@ -378,8 +378,11 @@ class PhilipsHueTarget(AccessoryTarget):
         self._bridge.set_grouped_light(grouped_id, power, r, g, b, brightness)
 
 
+_VOBOT_TELEMETRY: dict[str, Any] = {"scene": "", "disp_bri": -1, "rport": 19521}
+
+
 class VobotMiniDockTarget(AccessoryTarget):
-    """Vobot Mini Dock ambient RGB strip over Wi-Fi UDP (LuxPaneRGB MicroPython app, port 19520)."""
+    """Vobot Mini Dock two-way ambient RGB & LVGL telemetry target (UDP port 19520)."""
 
     def __init__(self, cfg: dict[str, Any]):
         cfg_copy = dict(cfg)
@@ -392,13 +395,19 @@ class VobotMiniDockTarget(AccessoryTarget):
         port = int(self.cfg.get("port", 19520))
         if not host:
             raise ValueError("Vobot Mini Dock IP address is required")
-        payload = {
+        payload: dict[str, Any] = {
             "on": bool(power),
             "r": int(r),
             "g": int(g),
             "b": int(b),
             "bri": max(0, min(100, int(round(brightness * 100)))),
+            "rport": int(_VOBOT_TELEMETRY.get("rport", 19521)),
         }
+        sc = str(_VOBOT_TELEMETRY.get("scene", ""))
+        payload["scene"] = sc
+        db = int(_VOBOT_TELEMETRY.get("disp_bri", -1))
+        if db >= 0:
+            payload["disp_bri"] = db
         self._sock.sendto(json.dumps(payload).encode("utf-8"), (host, port))
 
     def close(self) -> None:
@@ -599,9 +608,56 @@ class AccessoryManager:
         self._stop = False
         self._targets: dict[str, AccessoryTarget] = {}
         self._pending: dict[str, tuple[bool, int, int, int, float]] = {}
+        self._vobot_rev_started = False
         self.reload()
         self._worker = threading.Thread(target=self._worker_loop, name="luxpane-accessories", daemon=True)
         self._worker.start()
+
+    def set_vobot_telemetry(self, scene: str, disp_bri: int, display_power: bool = True, push_now: bool = False) -> None:
+        changed = (_VOBOT_TELEMETRY.get("scene") != scene) or (_VOBOT_TELEMETRY.get("disp_bri") != disp_bri)
+        _VOBOT_TELEMETRY["scene"] = str(scene or "")
+        _VOBOT_TELEMETRY["disp_bri"] = int(disp_bri)
+        if push_now and changed:
+            with self._lock:
+                queued = False
+                for acc_id, t in self._targets.items():
+                    if isinstance(t, VobotMiniDockTarget):
+                        r, g, b = t.last_rgb
+                        eff_p = bool(t.power and display_power) if t.sync else bool(t.power)
+                        self._pending[acc_id] = (eff_p, r, g, b, t.brightness)
+                        queued = True
+                if queued:
+                    self._event.set()
+
+    def start_vobot_reverse_listener(self, on_command: Any, port: int = 19521) -> None:
+        """Listen on UDP :19521 for rotary encoder & click actions from Vobot Mini Dock."""
+        if self._vobot_rev_started:
+            return
+        self._vobot_rev_started = True
+        _VOBOT_TELEMETRY["rport"] = int(port)
+
+        def rev_loop() -> None:
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(("0.0.0.0", int(port)))
+                sock.settimeout(2.0)
+            except Exception:
+                return
+            while not self._stop:
+                try:
+                    data, _addr = sock.recvfrom(512)
+                    if not data:
+                        continue
+                    msg = json.loads(data.decode("utf-8", errors="replace"))
+                    if isinstance(msg, dict) and msg.get("cmd"):
+                        on_command(msg)
+                except socket.timeout:
+                    continue
+                except Exception:
+                    continue
+
+        threading.Thread(target=rev_loop, name="luxpane-vobot-reverse", daemon=True).start()
 
     def reload(self) -> list[dict[str, Any]]:
         targets: dict[str, AccessoryTarget] = {}

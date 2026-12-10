@@ -81,22 +81,27 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="LuxPane Waybar status and action helper.")
     parser.add_argument("--toggle-power", action="store_true")
     parser.add_argument("--toggle-fade", action="store_true")
-    parser.add_argument("--bri-up", action="store_true")
-    parser.add_argument("--bri-down", action="store_true")
+    parser.add_argument("--bri-up", action="store_true", help="Increase all active display brightnesses +4% with OSD")
+    parser.add_argument("--bri-down", action="store_true", help="Decrease all active display brightnesses -4% with OSD")
+    parser.add_argument("--rgb-bri-up", action="store_true", help="Increase RGB brightness +5%")
+    parser.add_argument("--rgb-bri-down", action="store_true", help="Decrease RGB brightness -5%")
     args = parser.parse_args()
 
-    if not (args.toggle_power or args.toggle_fade or args.bri_up or args.bri_down):
+    if not (args.toggle_power or args.toggle_fade or args.bri_up or args.bri_down or args.rgb_bri_up or args.rgb_bri_down):
         return print_status()
 
     try:
         iface = get_iface()
+        if args.bri_up or args.bri_down:
+            iface.AdjustAllMonitorsBrightness(4 if args.bri_up else -4, True)
+            return 0
         st = json.loads(str(iface.GetStateJson()))
         if args.toggle_power:
             iface.SetPower(not bool(st.get("power", True)))
         elif args.toggle_fade:
             iface.SetFade(not bool(st.get("fading", False)), float(st.get("period", 15.0)), float(st.get("brightness", 1.0)))
-        elif args.bri_up or args.bri_down:
-            step = 0.05 if args.bri_up else -0.05
+        elif args.rgb_bri_up or args.rgb_bri_down:
+            step = 0.05 if args.rgb_bri_up else -0.05
             new_bri = max(0.02, min(1.0, float(st.get("brightness", 1.0)) + step))
             if st.get("fading"):
                 iface.SetFade(True, float(st.get("period", 15.0)), new_bri)

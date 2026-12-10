@@ -107,10 +107,33 @@ class LGRGBIndicator extends PanelMenu.Button {
 
         this._buildMenu();
 
-        // Middle-click on top bar icon toggles RGB power
+        // Middle-click toggles RGB power; mouse wheel or smooth trackpad two-finger scroll adjusts all display brightnesses
+        this._scrollAccum = 0.0;
+        this._scrollInFlight = false;
+        this._scrollPending = 0;
         this.connect('event', (_actor, event) => {
-            if (event.type() === Clutter.EventType.BUTTON_PRESS && event.get_button() === 2) {
+            const etype = event.type();
+            if (etype === Clutter.EventType.BUTTON_PRESS && event.get_button() === 2) {
                 this._setPower(!this._power);
+                return Clutter.EVENT_STOP;
+            }
+            if (etype === Clutter.EventType.SCROLL) {
+                const dir = event.get_scroll_direction();
+                if (dir === Clutter.ScrollDirection.SMOOTH) {
+                    const [dx, dy] = event.get_scroll_delta();
+                    // Clutter SMOOTH: negative dy is scroll up (brighter); positive dx is scroll right
+                    const delta = (dy !== 0 ? -dy : dx) * 5.0;
+                    this._scrollAccum += delta;
+                    const step = Math.trunc(this._scrollAccum);
+                    if (step !== 0) {
+                        this._scrollAccum -= step;
+                        this._queueMonitorScroll(step);
+                    }
+                } else if (dir === Clutter.ScrollDirection.UP || dir === Clutter.ScrollDirection.RIGHT) {
+                    this._queueMonitorScroll(5);
+                } else if (dir === Clutter.ScrollDirection.DOWN || dir === Clutter.ScrollDirection.LEFT) {
+                    this._queueMonitorScroll(-5);
+                }
                 return Clutter.EVENT_STOP;
             }
             return Clutter.EVENT_PROPAGATE;
@@ -129,6 +152,35 @@ class LGRGBIndicator extends PanelMenu.Button {
 
         this._refreshState();
         this._refreshMonitors(false);
+    }
+
+    _queueMonitorScroll(stepPct) {
+        this._scrollPending += stepPct;
+        if (this._scrollInFlight || this._scrollPending === 0) return;
+        const delta = this._scrollPending;
+        this._scrollPending = 0;
+        this._scrollInFlight = true;
+        this._dbusCall('AdjustAllMonitorsBrightness', '(ib)', [delta, false], resJson => {
+            this._scrollInFlight = false;
+            try {
+                const parsed = JSON.parse(resJson);
+                const avg = typeof parsed.average === 'number' ? parsed.average : null;
+                if (avg !== null && Main.osdWindowManager) {
+                    const icon = Gio.ThemedIcon.new('display-brightness-symbolic');
+                    try {
+                        // GNOME 45-48 signature variants
+                        if (Main.osdWindowManager.showAll) {
+                            Main.osdWindowManager.showAll(icon, `Displays (${avg}%)`, avg / 100.0, 1.0);
+                        } else {
+                            Main.osdWindowManager.show(-1, icon, `Displays (${avg}%)`, avg / 100.0);
+                        }
+                    } catch (_osdErr) {}
+                }
+            } catch (_e) {}
+            if (this._scrollPending !== 0) {
+                this._queueMonitorScroll(0);
+            }
+        });
     }
 
     _addTimeout(ms, callback) {
@@ -545,6 +597,22 @@ class LGRGBIndicator extends PanelMenu.Button {
             });
             row.title.add_style_class_name('lg-rgb-header-label');
             row.valLabel.text = `${initPct}%`;
+            let monOn = mon.power !== undefined ? Boolean(mon.power) : true;
+            const pwrIcon = new St.Icon({icon_name: 'system-shutdown-symbolic', icon_size: 14});
+            const pwrBtn = new St.Button({
+                child: pwrIcon,
+                style_class: 'button',
+                can_focus: true,
+                opacity: monOn ? 255 : 120,
+            });
+            pwrBtn.connect('clicked', () => {
+                monOn = !monOn;
+                pwrBtn.opacity = monOn ? 255 : 120;
+                this._dbusCall('SetMonitorProperty', '(ssi)', [mon.id, 'power', monOn ? 1 : 0], err => {
+                    if (err) this._setError(err);
+                });
+            });
+            row.valLabel.get_parent().add_child(pwrBtn);
             this._dispSection.addMenuItem(row.item);
         }
     }

@@ -730,6 +730,22 @@ class ControlPanelWindow(QWidget):
         self._set_error(st.get("error", ""))
         self._syncing = False
 
+    def _make_power_icon(self, on: bool) -> QIcon:
+        pix = QPixmap(16, 16)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = p.pen()
+        pen.setColor(QColor("#38bdf8") if on else QColor("#64748b"))
+        pen.setWidthF(1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        # IEC 5009 standby/power arc (gap at top) + vertical stem
+        p.drawArc(QRectF(3.0, 3.5, 10.0, 10.0), 125 * 16, 290 * 16)
+        p.drawLine(8, 2, 8, 7)
+        p.end()
+        return QIcon(pix)
+
     def refresh_monitors(self, force: bool = False) -> None:
         try:
             monitors = json.loads(str(self._iface().GetAllMonitorsJson(bool(force))))
@@ -748,6 +764,7 @@ class ControlPanelWindow(QWidget):
             bri = int(mon.get("brightness", 50))
             if bri < 0:
                 bri = 50
+            mon_power = bool(mon.get("power", True))
 
             card = QWidget(self._displays_box)
             cl = QVBoxLayout(card)
@@ -760,8 +777,16 @@ class ControlPanelWindow(QWidget):
             nl.setStyleSheet("font-weight: bold;")
             vl = QLabel(f"{bri}%")
             vl.setProperty("muted", True)
+            pbtn = QPushButton()
+            pbtn.setCheckable(True)
+            pbtn.setChecked(mon_power)
+            pbtn.setFixedSize(24, 24)
+            pbtn.setToolTip("Toggle display power (VCP 0xD6 / TV Screen Power)")
+            pbtn.setIcon(self._make_power_icon(mon_power))
+            pbtn.setStyleSheet("QPushButton { border: 1px solid #333a4a; border-radius: 5px; padding: 0px; }")
             hr.addWidget(nl, 1)
             hr.addWidget(vl)
+            hr.addWidget(pbtn)
             cl.addLayout(hr)
 
             sl = QSlider(Qt.Orientation.Horizontal)
@@ -772,7 +797,7 @@ class ControlPanelWindow(QWidget):
             deb.setSingleShot(True)
             deb.setInterval(85)
 
-            def make_handlers(m_id: str, val_lbl: QLabel, slider: QSlider, timer: QTimer):
+            def make_handlers(m_id: str, val_lbl: QLabel, slider: QSlider, timer: QTimer, btn: QPushButton):
                 def on_val(v: int) -> None:
                     val_lbl.setText(f"{v}%")
                     timer.start()
@@ -785,10 +810,20 @@ class ControlPanelWindow(QWidget):
                     except Exception as e:
                         self._set_error(str(e))
 
+                def on_pwr(checked: bool) -> None:
+                    btn.setIcon(self._make_power_icon(checked))
+                    try:
+                        err = str(self._iface().SetMonitorProperty(m_id, "power", 1 if checked else 0))
+                        if err:
+                            self._set_error(err)
+                    except Exception as e:
+                        self._set_error(str(e))
+
                 slider.valueChanged.connect(on_val)
                 timer.timeout.connect(on_commit)
+                btn.toggled.connect(on_pwr)
 
-            make_handlers(mon_id, vl, sl, deb)
+            make_handlers(mon_id, vl, sl, deb, pbtn)
             cl.addWidget(sl)
             self._displays_layout.addWidget(card)
 
@@ -1079,6 +1114,56 @@ def run_tray() -> int:
             toggle_power()
 
     tray.activated.connect(on_activated)
+
+    class TrayWheelFilter(QWidget):
+        """Accumulates mouse wheel and smooth trackpad two-finger scroll deltas on tray icons."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._accum = 0.0
+            self._pending = 0
+            self._flush_timer = QTimer(self)
+            self._flush_timer.setSingleShot(True)
+            self._flush_timer.setInterval(28)
+            self._flush_timer.timeout.connect(self._flush)
+
+        def _flush(self) -> None:
+            if self._pending == 0:
+                return
+            delta = self._pending
+            self._pending = 0
+            try:
+                win._iface().AdjustAllMonitorsBrightness(
+                    int(delta),
+                    True,
+                    reply_handler=lambda *_: None,
+                    error_handler=lambda *_: None,
+                )
+            except Exception:
+                pass
+
+        def eventFilter(self, obj: object, event: QEvent) -> bool:
+            if event.type() == QEvent.Type.Wheel:
+                ad = event.angleDelta()  # type: ignore[attr-defined]
+                pd = event.pixelDelta()  # type: ignore[attr-defined]
+                if ad.y() != 0 or ad.x() != 0:
+                    raw = float(ad.y() if ad.y() != 0 else -ad.x())
+                else:
+                    raw = float(pd.y() if pd.y() != 0 else -pd.x()) * 8.0
+                if getattr(event, "isInverted", lambda: False)():
+                    raw = -raw
+                self._accum += raw
+                step = int(self._accum / 24.0)
+                if step != 0:
+                    self._accum -= step * 24.0
+                    self._pending += step
+                    if not self._flush_timer.isActive():
+                        self._flush_timer.start()
+                return True
+            return False
+
+    wheel_filter = TrayWheelFilter()
+    tray.installEventFilter(wheel_filter)
     tray.show()
     return app.exec()
 
