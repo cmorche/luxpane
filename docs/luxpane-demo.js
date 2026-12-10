@@ -27,6 +27,8 @@
     kbdEffect: "solid",
     wledPower: true,
     wledSync: true,
+    wledFade: false,
+    wledHue: 35,
     wledBri: 0.80,
     scrLg: 52,
     scrGb: 34,
@@ -64,6 +66,10 @@
     kbdEff: document.getElementById("demo-kbd-eff"),
     wledPower: document.getElementById("demo-wled-power"),
     wledSync: document.getElementById("demo-wled-sync"),
+    wledFade: document.getElementById("demo-wled-fade"),
+    wledFadeWrap: document.getElementById("demo-wled-fade-wrap"),
+    wledHueBox: document.getElementById("demo-wled-hue-box"),
+    wledHue: document.getElementById("demo-wled-hue"),
     wledBri: document.getElementById("demo-wled-bri"),
     wledBriVal: document.getElementById("demo-wled-bri-val"),
     scrLg: document.getElementById("demo-scr-lg"),
@@ -134,6 +140,8 @@
     if (els.kbdBri) els.kbdBri.value = String(Math.round(state.kbdBri * 100));
     if (els.wledPower) els.wledPower.checked = state.wledPower;
     if (els.wledSync) els.wledSync.checked = state.wledSync;
+    if (els.wledFade) els.wledFade.checked = state.wledFade;
+    if (els.wledHue) els.wledHue.value = String(Math.round(state.wledHue) % 360);
     if (els.wledBri) els.wledBri.value = String(Math.round(state.wledBri * 100));
     if (els.scrLg) els.scrLg.value = String(state.scrLg);
     if (els.scrGb) els.scrGb.value = String(state.scrGb);
@@ -169,7 +177,7 @@
 
     const wledOn = state.wledPower && !blackout && (!state.wledSync || state.power);
     const wledRgb = wledOn
-      ? hsvToRgb(state.wledSync ? state.hue : 35, state.wledSync ? state.sat : 0.7, state.wledBri)
+      ? hsvToRgb(state.wledSync ? state.hue : state.wledHue, state.wledSync ? state.sat : 1.0, state.wledBri)
       : [42, 46, 56];
     const wledGlow = wledOn
       ? `rgba(${wledRgb[0]}, ${wledRgb[1]}, ${wledRgb[2]}, ${(0.20 + state.wledBri * 0.55).toFixed(2)})`
@@ -211,6 +219,8 @@
     if (els.kbdControls) els.kbdControls.classList.toggle("rgb-hidden", !state.kbdPower);
     if (els.kbdHueBox) els.kbdHueBox.classList.toggle("rgb-hidden", !state.kbdPower || state.syncKbd || state.kbdEffect !== "solid");
     if (els.kbdEffRow) els.kbdEffRow.classList.toggle("rgb-hidden", !state.kbdPower || state.syncKbd);
+    if (els.wledFadeWrap) els.wledFadeWrap.classList.toggle("rgb-hidden", !state.wledPower || state.wledSync);
+    if (els.wledHueBox) els.wledHueBox.classList.toggle("rgb-hidden", !state.wledPower || state.wledSync || state.wledFade);
     if (els.lockBtn) {
       els.lockBtn.classList.toggle("locked", state.locked);
       els.lockBtn.textContent = state.locked ? "Unlock Screen" : "Simulate Lock";
@@ -231,6 +241,10 @@
       state.sat = 0.65 + 0.25 * Math.sin(t * 0.33);
       if (els.hue) els.hue.value = String(Math.round(state.hue));
       if (els.sat) els.sat.value = String(Math.round(state.sat * 100));
+    }
+    if (state.wledPower && !state.wledSync && state.wledFade && !(state.locked && state.autoOffLock)) {
+      state.wledHue = (state.wledHue + (360 / 16) * dt) % 360;
+      if (els.wledHue) els.wledHue.value = String(Math.round(state.wledHue));
     }
     render(now);
     requestAnimationFrame(tick);
@@ -294,6 +308,8 @@
 
   if (els.wledPower) els.wledPower.addEventListener("change", () => { state.wledPower = els.wledPower.checked; render(); });
   if (els.wledSync) els.wledSync.addEventListener("change", () => { state.wledSync = els.wledSync.checked; render(); });
+  if (els.wledFade) els.wledFade.addEventListener("change", () => { state.wledFade = els.wledFade.checked; render(); });
+  onRange(els.wledHue, () => { state.wledHue = Number(els.wledHue.value); state.wledSync = false; state.wledFade = false; syncInputsFromState(); render(); });
   onRange(els.wledBri, () => { state.wledBri = Number(els.wledBri.value) / 100; render(); });
 
   onRange(els.scrLg, () => { state.scrLg = Number(els.scrLg.value); render(); });

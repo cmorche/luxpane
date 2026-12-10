@@ -349,9 +349,26 @@ class LGRGBIndicator extends PanelMenu.Button {
         });
         this.menu.addMenuItem(this._kbdEffectSub);
 
+        // 7b. Dynamic Network Accessories container (Vobot, Hue, WLED, HA, HyperHDR)
+        this._accSection = new PopupMenu.PopupMenuSection();
+        this.menu.addMenuItem(this._accSection);
+        this._accSignature = '';
+
         // 8. Dynamic Active Display Brightness container
         this._dispSection = new PopupMenu.PopupMenuSection();
         this.menu.addMenuItem(this._dispSection);
+
+        // 8b. Settings GUI launcher
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        const settingsItem = new PopupMenu.PopupMenuItem('Settings (Hue / Vobot / HA / Schedule / TV)');
+        settingsItem.connect('activate', () => {
+            try {
+                GLib.spawn_command_line_async('luxpane-settings');
+            } catch (e) {
+                this._setError(`Could not launch luxpane-settings: ${e.message}`);
+            }
+        });
+        this.menu.addMenuItem(settingsItem);
 
         // 9. Error banner
         this._errorItem = new PopupMenu.PopupBaseMenuItem({activate: false});
@@ -439,6 +456,7 @@ class LGRGBIndicator extends PanelMenu.Button {
                 if (this._lockAutoSwitch) {
                     this._lockAutoSwitch.setToggleState(st.auto_off_on_lock !== false);
                 }
+                this._rebuildAccessoriesSection(st.accessories || []);
                 this._syncSlidersLocal();
             } catch (e) {
                 this._setError('Invalid JSON from daemon');
@@ -453,6 +471,53 @@ class LGRGBIndicator extends PanelMenu.Button {
                 this._rebuildMonitorsSection(monitors);
             } catch (_e) {}
         });
+    }
+
+    _rebuildAccessoriesSection(accList) {
+        const sig = Array.isArray(accList) ? accList.map(a => `${a.id}:${a.power}:${a.sync}:${a.fading}`).join('|') : '';
+        if (sig === this._accSignature) return;
+        this._accSignature = sig;
+        this._accSection.removeAll();
+        if (!Array.isArray(accList) || accList.length === 0) return;
+
+        for (const acc of accList) {
+            this._accSection.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+            const pwr = new PopupMenu.PopupSwitchMenuItem(acc.name || acc.id, Boolean(acc.power));
+            pwr.label.add_style_class_name('lg-rgb-header-label');
+            pwr.connect('toggled', (_i, s) => this._dbusCall('SetAccessoryPower', '(sb)', [acc.id, s], () => this._refreshState()));
+            this._accSection.addMenuItem(pwr);
+
+            if (!acc.power) continue;
+            const syncSw = new PopupMenu.PopupSwitchMenuItem('Sync with Display', Boolean(acc.sync));
+            syncSw.connect('toggled', (_i, s) => this._dbusCall('SetAccessorySync', '(sb)', [acc.id, s], () => this._refreshState()));
+            this._accSection.addMenuItem(syncSw);
+
+            if (!acc.sync) {
+                const fadeSw = new PopupMenu.PopupSwitchMenuItem('Independent Fade', Boolean(acc.fading));
+                fadeSw.connect('toggled', (_i, s) => this._dbusCall('SetAccessoryFade', '(sb)', [acc.id, s], () => this._refreshState()));
+                this._accSection.addMenuItem(fadeSw);
+
+                if (!acc.fading) {
+                    const hInit = Number(acc.hue || 190) / 359.0;
+                    const hRow = this._buildSliderRow('Color (Hue)', hInit, (val, lbl) => {
+                        const deg = Math.round(val * 359);
+                        lbl.text = `${deg} deg`;
+                        this._dbusCall('SetAccessoryHSV', '(sddd)', [acc.id, deg, 1.0, Number(acc.brightness || 0.8)], () => {});
+                    });
+                    hRow.valLabel.text = `${Math.round(Number(acc.hue || 190))} deg`;
+                    this._accSection.addMenuItem(hRow.item);
+                }
+            }
+
+            const bInit = Math.max(0.05, Number(acc.brightness || 0.8));
+            const bRow = this._buildSliderRow('Brightness', bInit, (val, lbl) => {
+                const pct = Math.round(val * 100);
+                lbl.text = `${pct}%`;
+                this._dbusCall('SetAccessoryBrightness', '(sd)', [acc.id, Math.max(0.05, val)], () => {});
+            });
+            bRow.valLabel.text = `${Math.round(bInit * 100)}%`;
+            this._accSection.addMenuItem(bRow.item);
+        }
     }
 
     _rebuildMonitorsSection(monitors) {

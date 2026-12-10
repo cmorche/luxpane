@@ -171,13 +171,18 @@
           <div class="rgb-sep"></div>
 
           <div class="rgb-row">
-            <div class="rgb-title-group"><span>Desk WLED / Home Assistant</span></div>
+            <div class="rgb-title-group"><span>Vobot Mini Dock / WLED / Hue / HA</span></div>
             <label class="rgb-switch"><input id="demo-wled-power" type="checkbox" checked> On</label>
           </div>
           <div class="rgb-row">
             <label class="rgb-switch"><input id="demo-wled-sync" type="checkbox" checked> Sync</label>
-            <input id="demo-wled-bri" type="range" min="5" max="100" value="80" aria-label="WLED Strip Brightness">
+            <label id="demo-wled-fade-wrap" class="rgb-switch rgb-hidden"><input id="demo-wled-fade" type="checkbox"> Fade</label>
+            <input id="demo-wled-bri" type="range" min="5" max="100" value="80" aria-label="Accessory Strip Brightness">
             <span id="demo-wled-bri-val" class="rgb-muted">80%</span>
+          </div>
+          <div id="demo-wled-hue-box" class="rgb-hidden">
+            <div class="rgb-rainbow-bar"></div>
+            <input id="demo-wled-hue" type="range" min="0" max="359" value="35" aria-label="Accessory Color">
           </div>
 
           <div class="rgb-sep"></div>
