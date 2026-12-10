@@ -347,10 +347,14 @@ class LuxPaneConfigWindow(QWidget):
         add_tv_btn.clicked.connect(self._add_tv)
         pair_tv_btn = QPushButton("Pair TV (Accept on Screen)")
         pair_tv_btn.clicked.connect(self._pair_tv)
+        svc_tv_btn = QPushButton("Open LG Service Menu")
+        svc_tv_btn.setToolTip("Open LG webOS InStart Service Menu over LAN via SSAP (default PIN: 0413)")
+        svc_tv_btn.clicked.connect(self._open_lg_service_menu)
         rm_tv_btn = QPushButton("Remove Selected")
         rm_tv_btn.clicked.connect(self._remove_tv)
         tb.addWidget(add_tv_btn)
         tb.addWidget(pair_tv_btn)
+        tb.addWidget(svc_tv_btn)
         tb.addWidget(rm_tv_btn)
         tb.addStretch(1)
         tvv.addLayout(tb)
@@ -567,6 +571,32 @@ class LuxPaneConfigWindow(QWidget):
                 bus = dbus.SessionBus()
                 iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
                 res = str(iface.PairTV(kind, ip))
+            except Exception as exc:
+                res = str(exc)
+            self.pair_done.emit(res)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _open_lg_service_menu(self) -> None:
+        ip = self._tv_ip.text().strip()
+        kind = str(self._tv_type.currentData())
+        row = self._tv_list.currentRow()
+        if not ip and 0 <= row < len(self._tvs):
+            ip = str(self._tvs[row].get("host", ""))
+            kind = str(self._tvs[row].get("type", "lg_webos"))
+        if not ip:
+            self._status_lbl.setText("Enter or select an LG webOS TV IP first")
+            return
+        if kind != "lg_webos":
+            self._status_lbl.setText("Service menu shortcut is supported for LG webOS TVs only")
+            return
+        self._status_lbl.setText(f"Sending InStart Service Menu command to {ip}...")
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                res = str(iface.OpenLGServiceMenu(ip, "inStart"))
             except Exception as exc:
                 res = str(exc)
             self.pair_done.emit(res)

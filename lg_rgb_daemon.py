@@ -1207,6 +1207,16 @@ class LGRGBService(dbus.service.Object):
         except Exception as exc:
             return f"TV pairing failed: {exc}"
 
+    @dbus.service.method(IFACE_NAME, in_signature="ss", out_signature="s")
+    def OpenLGServiceMenu(self, ip: str, ir_key: str) -> str:
+        addr = str(ip).strip()
+        if not addr:
+            return "LG TV IP address is required"
+        try:
+            return tv_control.LGWebOSTV(addr).open_service_menu(str(ir_key).strip() or "inStart")
+        except Exception as exc:
+            return f"Service menu failed: {exc}"
+
     @dbus.service.method(IFACE_NAME, in_signature="s", out_signature="s")
     def PairHueBridge(self, bridge_ip: str) -> str:
         ok, msg = philips_hue.PhilipsHueBridge(str(bridge_ip)).pair()

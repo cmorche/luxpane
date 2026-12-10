@@ -48,6 +48,7 @@ LG_REGISTER_PAYLOAD = {
             "localizedAppNames": {"": "LuxPane"},
             "localizedVendorNames": {"": "LuxPane"},
             "permissions": [
+                "LAUNCH",
                 "CONTROL_POWER",
                 "READ_POWER_STATE",
                 "READ_CURRENT_CHANNEL",
@@ -60,6 +61,7 @@ LG_REGISTER_PAYLOAD = {
             "serial": "2f930e2d2cfe083771f68e4fe7bb07",
         },
         "permissions": [
+            "LAUNCH",
             "CONTROL_POWER",
             "READ_POWER_STATE",
             "READ_SETTINGS",
@@ -280,6 +282,32 @@ class LGWebOSTV:
             )
             ws.send_text(json.dumps({"id": "pwr_1", "type": "request", "uri": uri, "payload": {"standbyMode": "active"}}))
             ws.recv_text(timeout=2.5)
+        finally:
+            ws.close()
+
+    def open_service_menu(self, ir_key: str = "inStart") -> str:
+        """Open the LG webOS Service Menu (InStart / EzAdjust) via SSAP factorywin."""
+        key = ir_key if ir_key in ("inStart", "ezAdjust", "pwrOnly") else "inStart"
+        ws = self._open_and_register(wait_for_prompt=False)
+        try:
+            ws.send_text(
+                json.dumps(
+                    {
+                        "id": "svc_1",
+                        "type": "request",
+                        "uri": "ssap://system.launcher/launch",
+                        "payload": {
+                            "id": "com.webos.app.factorywin",
+                            "params": {"id": "executeFactory", "irKey": key},
+                        },
+                    }
+                )
+            )
+            raw = ws.recv_text(timeout=3.0)
+            resp = json.loads(raw) if raw else {}
+            if resp.get("type") == "error":
+                raise RuntimeError(str(resp.get("error", "Rejected by TV")))
+            return f"Opened LG Service Menu ({key}) on {self.ip} -- default PIN is 0413"
         finally:
             ws.close()
 

@@ -388,10 +388,14 @@ class WinSettingsDialog(QWidget):
         t1.clicked.connect(self._add_tv)
         t2 = QPushButton("Pair TV")
         t2.clicked.connect(self._pair_tv)
+        t_svc = QPushButton("Open LG Service Menu")
+        t_svc.setToolTip("Open LG webOS InStart Service Menu over LAN via SSAP (default PIN: 0413)")
+        t_svc.clicked.connect(self._open_lg_service_menu)
         t3 = QPushButton("Remove Selected")
         t3.clicked.connect(self._rm_tv)
         tb.addWidget(t1)
         tb.addWidget(t2)
+        tb.addWidget(t_svc)
         tb.addWidget(t3)
         tb.addStretch(1)
         tvv.addLayout(tb)
@@ -587,6 +591,27 @@ class WinSettingsDialog(QWidget):
                 self.status_sig.emit(tv.pair())
             except Exception as exc:
                 self.status_sig.emit(f"TV error: {exc}")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _open_lg_service_menu(self) -> None:
+        ip = self._tv_ip.text().strip()
+        kind = str(self._tv_type.currentData())
+        row = self._tv_list.currentRow()
+        if not ip and 0 <= row < len(self._tvs):
+            ip = str(self._tvs[row].get("host", ""))
+            kind = str(self._tvs[row].get("type", "lg_webos"))
+        if not ip:
+            self._status_lbl.setText("Enter or select an LG webOS TV IP first")
+            return
+        if kind != "lg_webos":
+            self._status_lbl.setText("Service menu shortcut is supported for LG webOS TVs only")
+            return
+        self._status_lbl.setText(f"Sending InStart Service Menu command to {ip}...")
+        def worker():
+            try:
+                self.status_sig.emit(tv_control.LGWebOSTV(ip).open_service_menu("inStart"))
+            except Exception as exc:
+                self.status_sig.emit(f"Service menu error: {exc}")
         threading.Thread(target=worker, daemon=True).start()
 
     def _rm_tv(self) -> None:
