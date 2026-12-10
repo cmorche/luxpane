@@ -156,6 +156,8 @@ class LGRGBService(dbus.service.Object):
         self.ambient_fps = 12
         self.resume_delay_ms = 1800
         self.auto_off_on_lock = True
+        self.scroll_reverse = False
+        self.scroll_target = "all"  # "all" or "widget_screen"
         self._screen_locked = False
         self.active_scene = ""
         self.scenes: dict[str, dict] = {k: dict(v) for k, v in DEFAULT_SCENES.items()}
@@ -236,6 +238,9 @@ class LGRGBService(dbus.service.Object):
             self.kbd_effect = int(data.get("kbd_effect", 1))
             self.kbd_speed = max(0.0, min(1.0, float(data.get("kbd_speed", 0.5))))
             self.auto_off_on_lock = bool(data.get("auto_off_on_lock", True))
+            self.scroll_reverse = bool(data.get("scroll_reverse", False))
+            st = str(data.get("scroll_target", "all")).strip().lower()
+            self.scroll_target = st if st in ("all", "widget_screen") else "all"
             self.ambient_fps = max(4, min(30, int(data.get("ambient_fps", 12))))
             self.resume_delay_ms = max(300, min(10000, int(data.get("resume_delay_ms", 1800))))
             if isinstance(data.get("schedule"), dict):
@@ -288,6 +293,8 @@ class LGRGBService(dbus.service.Object):
                 "kbd_effect": self.kbd_effect,
                 "kbd_speed": round(self.kbd_speed, 3),
                 "auto_off_on_lock": self.auto_off_on_lock,
+                "scroll_reverse": self.scroll_reverse,
+                "scroll_target": self.scroll_target,
                 "ambient_fps": self.ambient_fps,
                 "resume_delay_ms": self.resume_delay_ms,
                 "schedule": self.schedule,
@@ -1105,7 +1112,29 @@ class LGRGBService(dbus.service.Object):
         except Exception:
             fallback_osd()
 
-    def _apply_all_monitors_brightness_locked(self, delta_pct: int | None, abs_pct: int | None) -> tuple[int, list[dict], str]:
+    def _match_monitor_for_screen_hint(self, screen_hint: str) -> str | None:
+        """Match a widget's Screen hint ('model|connector|serial') to a monitor ID in cache."""
+        tokens = [t.strip().lower() for t in str(screen_hint or "").split("|") if len(t.strip()) >= 2]
+        if not tokens:
+            return None
+        for m in self._monitors_cache:
+            if int(m.get("brightness", -1)) < 0:
+                continue
+            hay = " ".join(
+                str(m.get(k, "") or "")
+                for k in ("id", "name", "serial", "kde_name", "connector")
+            ).lower()
+            for tok in tokens:
+                if tok in hay:
+                    return str(m.get("id", ""))
+        return None
+
+    def _apply_all_monitors_brightness_locked(
+        self,
+        delta_pct: int | None,
+        abs_pct: int | None,
+        only_monitor_id: str | None = None,
+    ) -> tuple[int, list[dict], str]:
         updated: list[dict] = []
         vals: list[int] = []
         parts: list[str] = []
@@ -1113,24 +1142,28 @@ class LGRGBService(dbus.service.Object):
             cur = int(m.get("brightness", -1))
             if cur < 0:
                 continue
+            mid = str(m.get("id", ""))
+            name = str(m.get("name", "Display"))
+            if only_monitor_id and mid != only_monitor_id:
+                updated.append({"id": mid, "name": name, "brightness": cur, "power": bool(m.get("power", True))})
+                continue
             if abs_pct is not None:
                 new_b = max(0, min(100, int(abs_pct)))
             else:
                 new_b = max(0, min(100, cur + int(delta_pct or 0)))
             m["brightness"] = new_b
-            mid = str(m.get("id", ""))
             if mid:
                 self._pending_bri_targets[mid] = new_b
             vals.append(new_b)
-            name = str(m.get("name", "Display"))
             parts.append(f"{name}: {new_b}%")
-            updated.append({"id": mid, "name": name, "brightness": new_b})
+            updated.append({"id": mid, "name": name, "brightness": new_b, "power": bool(m.get("power", True))})
         avg_pct = int(round(sum(vals) / len(vals))) if vals else 0
         summary = " | ".join(parts) if parts else f"{avg_pct}%"
         return avg_pct, updated, summary
 
-    @dbus.service.method(IFACE_NAME, in_signature="ib", out_signature="s")
-    def AdjustAllMonitorsBrightness(self, delta_pct: int, show_osd: bool) -> str:
+    @dbus.service.method(IFACE_NAME, in_signature="ibs", out_signature="s")
+    def AdjustMonitorsBrightness(self, delta_pct: int, show_osd: bool, screen_hint: str) -> str:
+        eff_delta = -int(delta_pct) if self.scroll_reverse else int(delta_pct)
         with self._monitors_lock:
             empty = len(self._monitors_cache) == 0
         if empty:
@@ -1139,7 +1172,10 @@ class LGRGBService(dbus.service.Object):
                 self._monitors_cache = fresh
 
         with self._monitors_lock:
-            avg_pct, updated, summary = self._apply_all_monitors_brightness_locked(int(delta_pct), None)
+            only_id = None
+            if self.scroll_target == "widget_screen" and str(screen_hint or "").strip():
+                only_id = self._match_monitor_for_screen_hint(str(screen_hint))
+            avg_pct, updated, summary = self._apply_all_monitors_brightness_locked(eff_delta, None, only_monitor_id=only_id)
             has_targets = bool(self._pending_bri_targets)
 
         if has_targets:
@@ -1148,6 +1184,10 @@ class LGRGBService(dbus.service.Object):
             if bool(show_osd):
                 self._show_brightness_osd(avg_pct, summary)
         return json.dumps({"average": avg_pct, "monitors": updated})
+
+    @dbus.service.method(IFACE_NAME, in_signature="ib", out_signature="s")
+    def AdjustAllMonitorsBrightness(self, delta_pct: int, show_osd: bool) -> str:
+        return self.AdjustMonitorsBrightness(int(delta_pct), bool(show_osd), "")
 
     @dbus.service.method(IFACE_NAME, in_signature="ib", out_signature="s")
     def SetAllMonitorsBrightness(self, pct: int, show_osd: bool) -> str:
@@ -1358,6 +1398,8 @@ class LGRGBService(dbus.service.Object):
                 "internal_kbd_present": self._laptop_kbd.is_available(),
                 "lid_open": laptop_kbd.is_lid_open(),
                 "auto_off_on_lock": self.auto_off_on_lock,
+                "scroll_reverse": self.scroll_reverse,
+                "scroll_target": self.scroll_target,
                 "ambient_fps": self.ambient_fps,
                 "resume_delay_ms": self.resume_delay_ms,
                 "schedule": self.schedule,
@@ -1389,6 +1431,10 @@ class LGRGBService(dbus.service.Object):
                 self.kbd_target = str(cfg["kbd_target"])
             if "auto_off_on_lock" in cfg:
                 self.auto_off_on_lock = bool(cfg["auto_off_on_lock"])
+            if "scroll_reverse" in cfg:
+                self.scroll_reverse = bool(cfg["scroll_reverse"])
+            if "scroll_target" in cfg and str(cfg["scroll_target"]) in ("all", "widget_screen"):
+                self.scroll_target = str(cfg["scroll_target"])
             if "ambient_fps" in cfg:
                 self.ambient_fps = max(4, min(30, int(cfg["ambient_fps"])))
                 self._ambient_sampler._fps = self.ambient_fps

@@ -149,6 +149,14 @@ class LuxPaneConfigWindow(QWidget):
         self._lock_auto = QCheckBox("Auto-Off LEDs on Screen Lock (restore on unlock)")
         fg.addRow("", self._lock_auto)
 
+        self._scroll_target = QComboBox()
+        self._scroll_target.addItem("All Active Monitors (Default)", "all")
+        self._scroll_target.addItem("Monitor Containing Scrolled Widget Only", "widget_screen")
+        fg.addRow("Tray Scroll Brightness Target:", self._scroll_target)
+
+        self._scroll_rev = QCheckBox("Reverse tray scroll brightness direction")
+        fg.addRow("", self._scroll_rev)
+
         self._ambient_fps = QSpinBox()
         self._ambient_fps.setRange(4, 30)
         self._ambient_fps.setSuffix(" fps")
@@ -628,6 +636,10 @@ class LuxPaneConfigWindow(QWidget):
         self._lid_lbl.setText(f"{lid_str} | {has_int}")
 
         self._lock_auto.setChecked(bool(cfg.get("auto_off_on_lock", True)))
+        st_idx = self._scroll_target.findData(str(cfg.get("scroll_target", "all")))
+        if st_idx >= 0:
+            self._scroll_target.setCurrentIndex(st_idx)
+        self._scroll_rev.setChecked(bool(cfg.get("scroll_reverse", False)))
         self._ambient_fps.setValue(int(cfg.get("ambient_fps", 12)))
         self._resume_ms.setValue(int(cfg.get("resume_delay_ms", 1800)))
 
@@ -1042,6 +1054,8 @@ class LuxPaneConfigWindow(QWidget):
         payload = {
             "kbd_target": str(self._kbd_target.currentData()),
             "auto_off_on_lock": self._lock_auto.isChecked(),
+            "scroll_target": str(self._scroll_target.currentData()),
+            "scroll_reverse": self._scroll_rev.isChecked(),
             "ambient_fps": int(self._ambient_fps.value()),
             "resume_delay_ms": int(self._resume_ms.value()),
             "schedule": {

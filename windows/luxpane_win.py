@@ -27,7 +27,7 @@ for p in (str(REPO_ROOT), str(WIN_DIR)):
         sys.path.insert(0, p)
 
 from PyQt6.QtCore import QAbstractNativeEventFilter, QEvent, QPoint, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter, QPixmap
+from PyQt6.QtGui import QAction, QColor, QCursor, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -396,6 +396,12 @@ class WinSettingsDialog(QWidget):
         fs = QFormLayout(grp_s)
         self._sched_en = QCheckBox("Enable automatic display dimming schedule")
         fs.addRow("", self._sched_en)
+        self._scroll_target = QComboBox()
+        self._scroll_target.addItem("All Active Monitors (Default)", "all")
+        self._scroll_target.addItem("Monitor Containing Scrolled Tray Only", "widget_screen")
+        fs.addRow("Tray Scroll Target:", self._scroll_target)
+        self._scroll_rev = QCheckBox("Reverse tray scroll brightness direction")
+        fs.addRow("", self._scroll_rev)
         self._sched_mode = QComboBox()
         self._sched_mode.addItem("Sunrise / Sunset (Local Solar)", "solar")
         self._sched_mode.addItem("Custom Times (HH:MM)", "custom")
@@ -676,6 +682,10 @@ class WinSettingsDialog(QWidget):
     def _load_fields(self) -> None:
         sc = self._engine.schedule
         self._sched_en.setChecked(bool(sc.get("enabled", False)))
+        s_tidx = self._scroll_target.findData(self._engine.scroll_target)
+        if s_tidx >= 0:
+            self._scroll_target.setCurrentIndex(s_tidx)
+        self._scroll_rev.setChecked(bool(self._engine.scroll_reverse))
         idx = self._sched_mode.findData(sc.get("mode", "solar"))
         if idx >= 0:
             self._sched_mode.setCurrentIndex(idx)
@@ -944,6 +954,8 @@ class WinSettingsDialog(QWidget):
         self._status_lbl.setText(str(msg))
 
     def _save(self) -> None:
+        self._engine.scroll_target = str(self._scroll_target.currentData())
+        self._engine.scroll_reverse = self._scroll_rev.isChecked()
         self._engine.schedule.update(
             {
                 "enabled": self._sched_en.isChecked(),
@@ -1023,6 +1035,8 @@ class LuxPaneWinEngine:
         self.kbd_hue = 25.0
         self.kbd_bri = 0.65
         self.auto_off_lock = True
+        self.scroll_reverse = False
+        self.scroll_target = "all"
         self.locked = False
         self.active_scene = ""
         self.schedule = dict(schedule_solar.DEFAULT_SCHEDULE)
@@ -1066,6 +1080,8 @@ class LuxPaneWinEngine:
                 self.kbd_hue = float(d.get("kbd_hue", 25.0)) % 360.0
                 self.kbd_bri = max(0.0, min(1.0, float(d.get("kbd_bri", 0.65))))
                 self.auto_off_lock = bool(d.get("auto_off_lock", True))
+                self.scroll_reverse = bool(d.get("scroll_reverse", False))
+                self.scroll_target = str(d.get("scroll_target", "all"))
                 if isinstance(d.get("schedule"), dict):
                     self.schedule.update(d["schedule"])
                 if isinstance(d.get("auto_profiles"), dict):
@@ -1095,6 +1111,8 @@ class LuxPaneWinEngine:
                         "kbd_hue": round(self.kbd_hue, 1),
                         "kbd_bri": round(self.kbd_bri, 3),
                         "auto_off_lock": self.auto_off_lock,
+                        "scroll_reverse": self.scroll_reverse,
+                        "scroll_target": self.scroll_target,
                         "schedule": self.schedule,
                         "auto_profiles": self.auto_profiles_cfg,
                         "oled_care": self.oled_care_cfg,
@@ -1591,24 +1609,38 @@ def main() -> int:
     threading.Thread(target=bri_worker, daemon=True).start()
 
     def adjust_all_displays_brightness(delta_pct: int) -> None:
+        eff_delta = -int(delta_pct) if engine.scroll_reverse else int(delta_pct)
         if not engine.displays:
             engine.displays = win_displays.list_windows_displays()
         if not engine.displays:
             return
+        target_list = engine.displays
+        if engine.scroll_target == "widget_screen" and len(engine.displays) > 1:
+            # Match display index under cursor screen if available
+            try:
+                cur_scr = QGuiApplication.screenAt(QCursor.pos())
+                if cur_scr is not None:
+                    sname = (cur_scr.model() or cur_scr.name() or "").lower()
+                    matched = [d for d in engine.displays if sname and sname in str(d.get("name", "")).lower()]
+                    if matched:
+                        target_list = matched
+            except Exception:
+                pass
         vals: list[int] = []
         with bri_lock:
-            for d in engine.displays:
+            for d in target_list:
                 cur = int(d.get("brightness", 50))
                 if cur < 0:
                     continue
-                nb = max(0, min(100, cur + int(delta_pct)))
+                nb = max(0, min(100, cur + eff_delta))
                 d["brightness"] = nb
                 bri_targets[str(d.get("id", id(d)))] = (d, nb)
                 vals.append(nb)
         if vals:
             bri_event.set()
             avg = int(round(sum(vals) / len(vals)))
-            osd_win.show_osd(avg, "Displays")
+            lbl = target_list[0].get("name", "Displays") if len(target_list) == 1 else "Displays"
+            osd_win.show_osd(avg, str(lbl))
             if flyout.isVisible():
                 flyout.refresh_displays()
 

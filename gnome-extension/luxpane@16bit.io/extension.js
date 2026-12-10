@@ -160,7 +160,7 @@ class LGRGBIndicator extends PanelMenu.Button {
         const delta = this._scrollPending;
         this._scrollPending = 0;
         this._scrollInFlight = true;
-        this._dbusCall('AdjustAllMonitorsBrightness', '(ib)', [delta, false], resJson => {
+        this._dbusCall('AdjustMonitorsBrightness', '(ibs)', [delta, false, ''], resJson => {
             this._scrollInFlight = false;
             try {
                 const parsed = JSON.parse(resJson);

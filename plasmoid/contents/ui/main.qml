@@ -5,6 +5,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import org.kde.plasma.plasmoid
 import org.kde.plasma.components as PlasmaComponents
 import org.kde.kirigami as Kirigami
@@ -63,6 +64,7 @@ PlasmoidItem {
     property bool kbdBriPending: false
     property bool scrollBriInFlight: false
     property int scrollBriPending: 0
+    property string scrollScreenHint: ""
     property int cmdSeq: 0
 
     readonly property var qmkEffectsModel: [
@@ -169,7 +171,7 @@ PlasmoidItem {
                 return
             }
 
-            if (sourceName.indexOf("AdjustAllMonitorsBrightness") !== -1) {
+            if (sourceName.indexOf("AdjustMonitorsBrightness") !== -1 || sourceName.indexOf("AdjustAllMonitorsBrightness") !== -1) {
                 root.scrollBriInFlight = false
                 if (!root.monDragActive && stdout.length > 0) {
                     try {
@@ -236,7 +238,7 @@ PlasmoidItem {
     }
 
     function dbusCall(methodAndArgs) {
-        exec.run("busctl --user -j call com.local.LGUltraGearRGB /com/local/LGUltraGearRGB com.local.LGUltraGearRGB " + methodAndArgs)
+        exec.run("busctl --user -j call -- com.local.LGUltraGearRGB /com/local/LGUltraGearRGB com.local.LGUltraGearRGB " + methodAndArgs)
     }
 
     function refreshState() {
@@ -247,8 +249,11 @@ PlasmoidItem {
         dbusCall("GetAllMonitorsJson b " + (force ? "true" : "false"))
     }
 
-    function queueMonitorScrollDelta(stepPct) {
+    function queueMonitorScrollDelta(stepPct, screenHint) {
         root.scrollBriPending += stepPct
+        if (screenHint !== undefined) {
+            root.scrollScreenHint = screenHint
+        }
         if (!root.scrollBriInFlight && !scrollFlushTimer.running) {
             scrollFlushTimer.restart()
         }
@@ -261,7 +266,7 @@ PlasmoidItem {
         var delta = root.scrollBriPending
         root.scrollBriPending = 0
         root.scrollBriInFlight = true
-        dbusCall("AdjustAllMonitorsBrightness ib " + delta + " true")
+        dbusCall("AdjustMonitorsBrightness ibs " + delta + " true " + quoteShellArg(root.scrollScreenHint || ""))
     }
 
     function sendPower(val) {
@@ -509,7 +514,13 @@ PlasmoidItem {
                 var stepPct = Math.trunc(compactMouse.wheelAccum / 24.0)
                 if (stepPct !== 0) {
                     compactMouse.wheelAccum -= (stepPct * 24.0)
-                    root.queueMonitorScrollDelta(stepPct)
+                    var hint = ""
+                    try {
+                        if (compactMouse.Screen) {
+                            hint = (compactMouse.Screen.model || "") + "|" + (compactMouse.Screen.name || "") + "|" + (compactMouse.Screen.serialNumber || "")
+                        }
+                    } catch (e) {}
+                    root.queueMonitorScrollDelta(stepPct, hint)
                 }
                 wheelResetTimer.restart()
                 wheel.accepted = true
