@@ -26,7 +26,7 @@ Native Windows 10 / Windows 11 system tray application that brings LuxPane's sin
 
 Download the prebuilt Windows 10/11 (x64) installer **`LuxPane-Setup.exe`** (or portable **`LuxPane.exe`**) directly from:
 - **GitHub Releases:** https://github.com/cmorche/luxpane/releases/latest
-- **16bit.io Mirror:** https://16bit.io/downloads/LuxPane-Setup.exe
+- **Direct Installer Download:** https://github.com/cmorche/luxpane/releases/latest/download/LuxPane-Setup.exe
 
 ## Quick Start (From Source)
 
