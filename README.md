@@ -101,6 +101,23 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
 
 ## Quick Start
 
+### Windows 10 / 11 (PowerShell)
+
+Fetches the latest `LuxPane-Setup.exe` from GitHub Releases, installs silently, adds LuxPane to your user `PATH`, and launches it:
+
+```powershell
+$tmp = "$env:TEMP\LuxPane-Setup.exe"
+$dir = "$env:LOCALAPPDATA\Programs\LuxPane"
+Invoke-WebRequest -Uri "https://github.com/cmorche/luxpane/releases/latest/download/LuxPane-Setup.exe" -OutFile $tmp
+Start-Process -FilePath $tmp -ArgumentList "/VERYSILENT", "/NORESTART" -Wait
+Remove-Item $tmp -Force
+$p = [Environment]::GetEnvironmentVariable("Path", "User")
+if ($p -notlike "*$dir*") { [Environment]::SetEnvironmentVariable("Path", "$p;$dir", "User") }
+Start-Process "$dir\LuxPane.exe"
+```
+
+### Linux
+
 1. **Install Linux udev rules** (grants non-root access to `/dev/hidraw*`, `/dev/bus/usb/*`, and `/dev/i2c-*`):
    ```bash
    sudo cp udev/70-monitor-rgb.rules /etc/udev/rules.d/70-monitor-rgb.rules
