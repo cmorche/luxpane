@@ -28,9 +28,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import luxpane_paths
+import philips_hue
 import tv_control
 
-CONFIG_FILE = Path.home() / ".config" / "luxpane" / "accessories.json"
+CONFIG_FILE = luxpane_paths.get_config_dir() / "accessories.json"
 
 EXAMPLE_CONFIG = {
     "accessories": [
@@ -349,6 +351,27 @@ class HyperionTarget(AccessoryTarget):
         post_rpc({"command": "adjustment", "adjustment": {"brightness": bri_pct}})
 
 
+class PhilipsHueTarget(AccessoryTarget):
+    """Philips Hue Bridge CLIP v2 Zone / Room grouped_light target."""
+
+    def __init__(self, cfg: dict[str, Any]):
+        cfg_copy = dict(cfg)
+        # Respect Hue Bridge grouped_light rate limit (~6-10 updates/sec)
+        cfg_copy.setdefault("min_interval_ms", 150)
+        super().__init__(cfg_copy)
+        self._bridge: philips_hue.PhilipsHueBridge | None = None
+
+    def send_state(self, power: bool, r: int, g: int, b: int, brightness: float) -> None:
+        bridge_ip = str(self.cfg.get("host") or self.cfg.get("bridge_ip") or "").strip()
+        grouped_id = str(self.cfg.get("grouped_light_id") or "").strip()
+        app_key = str(self.cfg.get("app_key") or self.cfg.get("token") or "").strip()
+        if not bridge_ip or not grouped_id:
+            raise ValueError("Philips Hue bridge_ip and grouped_light_id are required")
+        if self._bridge is None or self._bridge.bridge_ip != bridge_ip:
+            self._bridge = philips_hue.PhilipsHueBridge(bridge_ip, app_key=app_key)
+        self._bridge.set_grouped_light(grouped_id, power, r, g, b, brightness)
+
+
 def _build_target(cfg: dict[str, Any]) -> AccessoryTarget | None:
     kind = str(cfg.get("type", "")).lower().strip()
     if kind == "wled":
@@ -359,6 +382,8 @@ def _build_target(cfg: dict[str, Any]) -> AccessoryTarget | None:
         return HomeAssistantMqttTarget(cfg)
     if kind in ("hyperhdr", "hyperion", "hyperk"):
         return HyperionTarget(cfg)
+    if kind in ("philips_hue", "hue", "hue_zone"):
+        return PhilipsHueTarget(cfg)
     return None
 
 
@@ -409,6 +434,7 @@ def discover_lan_devices() -> list[dict[str, Any]]:
             "_hyperk._tcp": ("hyperhdr", "HyperK"),
             "_wled._tcp": ("wled", "WLED"),
             "_home-assistant._tcp": ("homeassistant_rest", "Home Assistant"),
+            "_hue._tcp": ("philips_hue", "Philips Hue Bridge"),
         }
         try:
             proc = subprocess.run(
@@ -452,6 +478,14 @@ def discover_lan_devices() -> list[dict[str, Any]]:
     try:
         for tv in tv_control.discover_tvs_ssdp(timeout=1.4):
             found[tv["id"]] = tv
+    except Exception:
+        pass
+
+    # 4. Philips Hue Bridge discovery fallback
+    try:
+        for hb in philips_hue.discover_hue_bridges(timeout=2.0):
+            if hb["id"] not in found:
+                found[hb["id"]] = hb
     except Exception:
         pass
 

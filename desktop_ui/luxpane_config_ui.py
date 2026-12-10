@@ -19,7 +19,7 @@ import sys
 import threading
 
 import dbus
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -31,7 +31,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
-    QListWidgetItem,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -47,6 +46,7 @@ IFACE_NAME = "com.local.LGUltraGearRGB"
 class LuxPaneConfigWindow(QWidget):
     lan_scan_done = pyqtSignal(list)
     pair_done = pyqtSignal(str)
+    hue_zones_done = pyqtSignal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -56,11 +56,13 @@ class LuxPaneConfigWindow(QWidget):
         self._accessories: list[dict] = []
         self._tvs: list[dict] = []
         self._discovered: list[dict] = []
+        self._hue_zones: list[dict] = []
 
         self._apply_style()
         self._build_ui()
         self.lan_scan_done.connect(self._on_lan_scan_done)
         self.pair_done.connect(self._on_pair_done)
+        self.hue_zones_done.connect(self._on_hue_zones_done)
         self.load_config()
 
     def _iface(self) -> dbus.Interface:
@@ -282,6 +284,32 @@ class LuxPaneConfigWindow(QWidget):
         av.addLayout(ab)
         layout.addWidget(grp_acc)
 
+        # ---- 4b. Philips Hue Bridge & Zones ----
+        grp_hue = QGroupBox("Philips Hue Bridge & Zone Control (CLIP v2)")
+        hf = QFormLayout(grp_hue)
+        self._hue_ip = QLineEdit()
+        self._hue_ip.setPlaceholderText("192.168.1.40 (or use Scan LAN above)")
+        hf.addRow("Hue Bridge IP:", self._hue_ip)
+
+        hue_btn_row = QHBoxLayout()
+        pair_hue_btn = QPushButton("Pair Bridge (Press Link Button First)")
+        pair_hue_btn.clicked.connect(self._pair_hue)
+        load_zones_btn = QPushButton("Load Zones / Rooms")
+        load_zones_btn.clicked.connect(self._load_hue_zones)
+        hue_btn_row.addWidget(pair_hue_btn)
+        hue_btn_row.addWidget(load_zones_btn)
+        hue_btn_row.addStretch(1)
+        hf.addRow("", hue_btn_row)
+
+        self._hue_zone_combo = QComboBox()
+        add_hue_btn = QPushButton("Add Hue Zone")
+        add_hue_btn.clicked.connect(self._add_hue_zone)
+        zone_row = QHBoxLayout()
+        zone_row.addWidget(self._hue_zone_combo, 1)
+        zone_row.addWidget(add_hue_btn)
+        hf.addRow("Zone / Room:", zone_row)
+        layout.addWidget(grp_hue)
+
         # ---- 5. Smart TVs (LG webOS SSAP / Samsung Tizen) ----
         grp_tv = QGroupBox("Smart TVs Connected as Monitors (LG webOS SSAP / Samsung Tizen)")
         tvv = QVBoxLayout(grp_tv)
@@ -422,6 +450,10 @@ class LuxPaneConfigWindow(QWidget):
         kind = d.get("type", "")
         if kind in ("lg_webos", "samsung_tizen"):
             self._tvs.append({"id": d["id"], "name": d["name"], "type": kind, "host": d["host"], "enabled": True})
+        elif kind == "philips_hue":
+            self._hue_ip.setText(str(d.get("host", "")))
+            self._status_lbl.setText(f"Filled Hue Bridge IP {d.get('host')} -- press link button and click Pair Bridge")
+            return
         else:
             item = {
                 "id": d["id"],
@@ -513,7 +545,7 @@ class LuxPaneConfigWindow(QWidget):
         if not ip:
             self._status_lbl.setText("Enter or select a TV IP first")
             return
-        self._status_lbl.setText(f"Pairing with {ip} — accept the prompt on your TV screen...")
+        self._status_lbl.setText(f"Pairing with {ip} -- accept the prompt on your TV screen...")
 
         def worker() -> None:
             try:
@@ -528,6 +560,74 @@ class LuxPaneConfigWindow(QWidget):
 
     def _on_pair_done(self, msg: str) -> None:
         self._status_lbl.setText(msg)
+
+    def _pair_hue(self) -> None:
+        ip = self._hue_ip.text().strip()
+        if not ip:
+            self._status_lbl.setText("Enter Hue Bridge IP first")
+            return
+        self._status_lbl.setText(f"Pairing with Hue Bridge at {ip}...")
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                res = str(iface.PairHueBridge(ip))
+            except Exception as exc:
+                res = str(exc)
+            self.pair_done.emit(res)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _load_hue_zones(self) -> None:
+        ip = self._hue_ip.text().strip()
+        if not ip:
+            self._status_lbl.setText("Enter Hue Bridge IP first")
+            return
+        self._status_lbl.setText(f"Loading Hue Zones from {ip}...")
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                data = json.loads(str(iface.GetHueZonesJson(ip)))
+            except Exception as exc:
+                data = {"error": str(exc)}
+            self.hue_zones_done.emit(data)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_hue_zones_done(self, data: object) -> None:
+        if isinstance(data, dict) and data.get("error"):
+            self._status_lbl.setText(f"Hue error: {data['error']}")
+            return
+        zones = data if isinstance(data, list) else []
+        self._hue_zones = zones
+        self._hue_zone_combo.clear()
+        for z in zones:
+            self._hue_zone_combo.addItem(str(z.get("name", z.get("id"))), z)
+        self._status_lbl.setText(f"Loaded {len(zones)} Hue Zone(s)/Room(s)")
+
+    def _add_hue_zone(self) -> None:
+        z = self._hue_zone_combo.currentData()
+        if not isinstance(z, dict):
+            self._status_lbl.setText("Load and select a Hue Zone first")
+            return
+        self._accessories.append(
+            {
+                "id": z["id"],
+                "name": f"Hue: {z['name']}",
+                "type": "philips_hue",
+                "enabled": True,
+                "host": z["bridge_ip"],
+                "grouped_light_id": z["grouped_light_id"],
+                "sync": True,
+                "power": True,
+                "brightness": 0.8,
+            }
+        )
+        self._refresh_lists()
+        self._status_lbl.setText(f"Added Hue Zone '{z['name']}' (click Save & Apply)")
 
     def save_config(self) -> None:
         payload = {

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import json
 import os
 import re
@@ -30,8 +29,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TV_CONFIG_FILE = Path.home() / ".config" / "luxpane" / "tvs.json"
-TV_KEYS_FILE = Path.home() / ".config" / "luxpane" / "tv_keys.json"
+import luxpane_paths
+
+TV_CONFIG_FILE = luxpane_paths.get_config_dir() / "tvs.json"
+TV_KEYS_FILE = luxpane_paths.get_config_dir() / "tv_keys.json"
 
 # Minimal LG webOS SSAP registration manifest (requests only display & power controls)
 LG_REGISTER_PAYLOAD = {

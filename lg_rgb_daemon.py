@@ -35,6 +35,7 @@ import ambient_wayland
 import laptop_kbd
 import lg_rgb
 import monitor_control
+import philips_hue
 import qmk_srgb
 import schedule_solar
 import tv_control
@@ -1180,6 +1181,19 @@ class LGRGBService(dbus.service.Object):
             return tv.pair()
         except Exception as exc:
             return f"TV pairing failed: {exc}"
+
+    @dbus.service.method(IFACE_NAME, in_signature="s", out_signature="s")
+    def PairHueBridge(self, bridge_ip: str) -> str:
+        ok, msg = philips_hue.PhilipsHueBridge(str(bridge_ip)).pair()
+        return msg if ok else f"Error: {msg}"
+
+    @dbus.service.method(IFACE_NAME, in_signature="s", out_signature="s")
+    def GetHueZonesJson(self, bridge_ip: str) -> str:
+        try:
+            zones = philips_hue.PhilipsHueBridge(str(bridge_ip)).list_zones()
+            return json.dumps(zones)
+        except Exception as exc:
+            return json.dumps({"error": str(exc)})
 
 
 def main() -> None:
