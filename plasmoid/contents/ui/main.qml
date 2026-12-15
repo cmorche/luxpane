@@ -51,10 +51,15 @@ PlasmoidItem {
     property real kbdSpeed: 0.5
     property string errorMsg: ""
 
-    // Active external displays list (brightness only)
+    // Active external displays & accessories state (in-place ListModels prevent delegate destruction on poll)
     property var monitors: []
     property bool monDragActive: false
     property string monError: ""
+    property var monEditTs: ({})
+    property var accEditTs: ({})
+
+    ListModel { id: monitorsModel }
+    ListModel { id: accessoriesModel }
 
     // Single-in-flight guards to prevent command pile-up during continuous slider drags
     property bool hsvInFlight: false
@@ -70,6 +75,17 @@ PlasmoidItem {
     property string bridgeUrl: ""
     property string bridgeToken: ""
     property int cmdSeq: 0
+    property int eventStateSeq: 0
+    property int eventMonSeq: 0
+    property bool eventStreamActive: false
+
+    // Collapsible section states & Master All-Displays slider state
+    property bool rgbExpanded: true
+    property bool kbdExpanded: true
+    property bool accExpanded: false
+    property int allDisplaysAvgBri: 50
+    property int reachableDisplayCount: 0
+    property real allBriEditTs: 0
 
     readonly property var qmkEffectsModel: [
         { id: 1,  label: "Solid Color" },
@@ -125,6 +141,7 @@ PlasmoidItem {
                         if (bc && bc.url && bc.token) {
                             root.bridgeUrl = bc.url
                             root.bridgeToken = bc.token
+                            root.startEventStream()
                         }
                     } catch (e) {}
                 }
@@ -182,6 +199,197 @@ PlasmoidItem {
         }
     }
 
+    function syncAccessoriesModel(arr) {
+        if (!Array.isArray(arr)) return
+        var now = Date.now()
+        var sameIds = (arr.length === accessoriesModel.count)
+        if (sameIds) {
+            for (var i = 0; i < arr.length; i++) {
+                if (accessoriesModel.get(i).accId !== String(arr[i].id || "")) {
+                    sameIds = false
+                    break
+                }
+            }
+        }
+        if (!sameIds) {
+            accessoriesModel.clear()
+            for (var j = 0; j < arr.length; j++) {
+                var a = arr[j]
+                accessoriesModel.append({
+                    accId: String(a.id || ""),
+                    name: String(a.name || a.id || "Accessory"),
+                    power: !!a.power,
+                    sync: !!a.sync,
+                    fading: !!a.fading,
+                    brightness: a.brightness !== undefined ? Number(a.brightness) : 0.8,
+                    hue: a.hue !== undefined ? Number(a.hue) : 190.0,
+                    lastError: String(a.last_error || "")
+                })
+            }
+            return
+        }
+        for (var k = 0; k < arr.length; k++) {
+            var it = arr[k]
+            var aid = String(it.id || "")
+            var recent = root.accEditTs[aid] && (now - root.accEditTs[aid]) < 1200
+            accessoriesModel.setProperty(k, "name", String(it.name || aid || "Accessory"))
+            accessoriesModel.setProperty(k, "lastError", String(it.last_error || ""))
+            if (!recent) {
+                accessoriesModel.setProperty(k, "power", !!it.power)
+                accessoriesModel.setProperty(k, "sync", !!it.sync)
+                accessoriesModel.setProperty(k, "fading", !!it.fading)
+                if (it.brightness !== undefined) accessoriesModel.setProperty(k, "brightness", Number(it.brightness))
+                if (it.hue !== undefined) accessoriesModel.setProperty(k, "hue", Number(it.hue))
+            }
+        }
+    }
+
+    function recomputeAllDisplaysAvg() {
+        var sum = 0
+        var cnt = 0
+        for (var i = 0; i < monitorsModel.count; i++) {
+            var it = monitorsModel.get(i)
+            if (it.reachable) {
+                sum += it.brightness
+                cnt += 1
+            }
+        }
+        root.reachableDisplayCount = cnt
+        if (cnt > 0 && (Date.now() - root.allBriEditTs) > 1000 && !root.monDragActive) {
+            root.allDisplaysAvgBri = Math.round(sum / cnt)
+        }
+    }
+
+    function sendAllDisplaysBrightness(pct) {
+        var clamped = Math.max(0, Math.min(100, Math.round(pct)))
+        var now = Date.now()
+        root.allBriEditTs = now
+        root.allDisplaysAvgBri = clamped
+        for (var i = 0; i < monitorsModel.count; i++) {
+            var it = monitorsModel.get(i)
+            if (it.reachable) {
+                root.monEditTs[it.monId] = now
+                monitorsModel.setProperty(i, "brightness", clamped)
+            }
+        }
+        rpcCall("SetAllMonitorsBrightness", [clamped, false], "SetAllMonitorsBrightness ib " + clamped + " false")
+    }
+
+    function startEventStream() {
+        if (root.eventStreamActive || !root.bridgeUrl || !root.bridgeToken) return
+        root.eventStreamActive = true
+        var eventsBase = root.bridgeUrl.replace(/\/rpc$/, "/events")
+        var url = eventsBase + "?since=" + root.eventStateSeq + "&mon=" + root.eventMonSeq
+        var xhr = new XMLHttpRequest()
+        var done = false
+        xhr.open("GET", url, true)
+        xhr.timeout = 28000
+        xhr.setRequestHeader("X-LuxPane-Token", root.bridgeToken)
+        xhr.ontimeout = function() {
+            if (done) return
+            done = true
+            root.eventStreamActive = false
+            eventReconnectTimer.interval = 200
+            eventReconnectTimer.restart()
+        }
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE || done) return
+            done = true
+            root.eventStreamActive = false
+            if (xhr.status === 200) {
+                try {
+                    var ev = JSON.parse(xhr.responseText)
+                    if (ev.seq !== undefined) root.eventStateSeq = ev.seq
+                    if (ev.mon_seq !== undefined) root.eventMonSeq = ev.mon_seq
+                    if (ev.state) root.applyStatePayload(ev.state)
+                    if (ev.monitors) root.applyMonitorsPayload(ev.monitors)
+                } catch (e) {}
+                eventReconnectTimer.interval = 80
+                eventReconnectTimer.restart()
+            } else {
+                root.bridgeUrl = ""
+                root.bridgeToken = ""
+                eventReconnectTimer.interval = 1800
+                eventReconnectTimer.restart()
+            }
+        }
+        xhr.send()
+    }
+
+    function syncMonitorsModel(arr, partialOnly) {
+        if (!Array.isArray(arr)) return
+        var now = Date.now()
+        if (partialOnly) {
+            // In-place brightness/power update from AdjustMonitorsBrightness without wiping RayNeo/backend fields
+            for (var p = 0; p < arr.length; p++) {
+                var pm = arr[p]
+                var pid = String(pm.id || "")
+                for (var idx = 0; idx < monitorsModel.count; idx++) {
+                    if (monitorsModel.get(idx).monId === pid) {
+                        if (pm.brightness !== undefined && pm.brightness >= 0) {
+                            monitorsModel.setProperty(idx, "brightness", Math.round(Number(pm.brightness)))
+                        }
+                        if (pm.power !== undefined) {
+                            monitorsModel.setProperty(idx, "power", !!pm.power)
+                        }
+                        break
+                    }
+                }
+            }
+            root.recomputeAllDisplaysAvg()
+            return
+        }
+
+        var sameIds = (arr.length === monitorsModel.count)
+        if (sameIds) {
+            for (var i = 0; i < arr.length; i++) {
+                if (monitorsModel.get(i).monId !== String(arr[i].id || "")) {
+                    sameIds = false
+                    break
+                }
+            }
+        }
+        if (!sameIds) {
+            monitorsModel.clear()
+            for (var j = 0; j < arr.length; j++) {
+                var m = arr[j]
+                monitorsModel.append({
+                    monId: String(m.id || ""),
+                    name: String(m.name || "Display"),
+                    backendLabel: String(m.backend_label || m.backend || ""),
+                    brightness: (m.brightness !== undefined && m.brightness >= 0) ? Math.round(Number(m.brightness)) : 50,
+                    power: m.power !== undefined ? !!m.power : true,
+                    reachable: m.reachable !== false,
+                    supportsRayneo: !!m.supports_rayneo,
+                    sbsEnabled: !!m.sbs_enabled,
+                    refreshHz: (m.refresh_hz !== undefined && m.refresh_hz > 0) ? Math.round(Number(m.refresh_hz)) : 60,
+                    wearSensorEnabled: m.wear_sensor_enabled !== undefined ? !!m.wear_sensor_enabled : true
+                })
+            }
+            root.recomputeAllDisplaysAvg()
+            return
+        }
+        for (var k = 0; k < arr.length; k++) {
+            var mon = arr[k]
+            var mid = String(mon.id || "")
+            var recent = root.monEditTs[mid] && (now - root.monEditTs[mid]) < 1200
+            monitorsModel.setProperty(k, "name", String(mon.name || "Display"))
+            monitorsModel.setProperty(k, "backendLabel", String(mon.backend_label || mon.backend || ""))
+            monitorsModel.setProperty(k, "reachable", mon.reachable !== false)
+            monitorsModel.setProperty(k, "supportsRayneo", !!mon.supports_rayneo)
+            if (!recent && !root.monDragActive) {
+                if (mon.brightness !== undefined && mon.brightness >= 0) {
+                    monitorsModel.setProperty(k, "brightness", Math.round(Number(mon.brightness)))
+                }
+                if (mon.power !== undefined) monitorsModel.setProperty(k, "power", !!mon.power)
+                if (mon.sbs_enabled !== undefined) monitorsModel.setProperty(k, "sbsEnabled", !!mon.sbs_enabled)
+                if (mon.refresh_hz !== undefined && mon.refresh_hz > 0) monitorsModel.setProperty(k, "refreshHz", Math.round(Number(mon.refresh_hz)))
+                if (mon.wear_sensor_enabled !== undefined) monitorsModel.setProperty(k, "wearSensorEnabled", !!mon.wear_sensor_enabled)
+            }
+        }
+        root.recomputeAllDisplaysAvg()
+    }
+
     function applyStatePayload(rawJson) {
         try {
             var st = JSON.parse(rawJson)
@@ -205,7 +413,10 @@ PlasmoidItem {
                 root.autoOffOnLock = st.auto_off_on_lock !== false
                 root.activeScene = st.active_scene || ""
                 if (st.scenes && st.scenes.length > 0) root.scenes = st.scenes
-                if (st.accessories) root.accessories = st.accessories
+                if (st.accessories) {
+                    root.accessories = st.accessories
+                    root.syncAccessoriesModel(st.accessories)
+                }
                 root.hexColor = st.hex || root.colorHex(st.hue, st.saturation, st.brightness)
             }
             if (!root.kbdHsvInFlight && !root.kbdHsvPending) {
@@ -226,12 +437,12 @@ PlasmoidItem {
     }
 
     function applyMonitorsPayload(rawJson) {
-        if (!root.monDragActive) {
-            try {
-                root.monitors = JSON.parse(rawJson)
-            } catch (e) {
-                root.monError = "Monitor list parse error"
-            }
+        try {
+            var parsed = JSON.parse(rawJson)
+            root.monitors = parsed
+            root.syncMonitorsModel(parsed, false)
+        } catch (e) {
+            root.monError = "Monitor list parse error"
         }
     }
 
@@ -250,7 +461,7 @@ PlasmoidItem {
                 try {
                     var sp = JSON.parse(dataStr)
                     if (sp && sp.monitors && sp.monitors.length > 0) {
-                        root.monitors = sp.monitors
+                        root.syncMonitorsModel(sp.monitors, true)
                         root.showMultiDisplayOsd(sp.monitors)
                     }
                 } catch (e) {}
@@ -303,11 +514,22 @@ PlasmoidItem {
             return
         }
         var xhr = new XMLHttpRequest()
+        var settled = false
         xhr.open("POST", root.bridgeUrl, true)
+        xhr.timeout = 2200
         xhr.setRequestHeader("Content-Type", "application/json")
         xhr.setRequestHeader("X-LuxPane-Token", root.bridgeToken)
+        xhr.ontimeout = function() {
+            if (settled) return
+            settled = true
+            root.bridgeUrl = ""
+            root.bridgeToken = ""
+            root.loadBridgeConfig()
+            dbusCall(fallbackBusctl)
+        }
         xhr.onreadystatechange = function() {
-            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            if (xhr.readyState !== XMLHttpRequest.DONE || settled) return
+            settled = true
             if (xhr.status === 200) {
                 try {
                     var payload = JSON.parse(xhr.responseText)
@@ -349,6 +571,7 @@ PlasmoidItem {
         s = s.replace(/GIGA-BYTE TECHNOLOGY CO\.,?\s*LTD\.?\s*/i, "Gigabyte ")
         s = s.replace(/LG Electronics\s+LG\s+/i, "LG ")
         s = s.replace(/LG Electronics\s+/i, "LG ")
+        s = s.replace(/TCL\s+SmartGlasses/i, "RayNeo Air 3s")
         s = s.replace(/\s*\(\d+\.\d+\.\d+\.\d+\)\s*$/, "")
         return s.trim() || "Display"
     }
@@ -468,6 +691,23 @@ PlasmoidItem {
         rpcCall("SetMonitorProperty", [String(monId), "power", isOn ? 1 : 0], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'power' " + (isOn ? 1 : 0))
     }
 
+    function sendDisplaySbs(monId, enabled) {
+        root.monError = ""
+        rpcCall("SetMonitorProperty", [String(monId), "sbs", enabled ? 1 : 0], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'sbs' " + (enabled ? 1 : 0))
+        asyncMonFetchTimer2.restart()
+    }
+
+    function sendDisplayRefresh(monId, hz) {
+        root.monError = ""
+        rpcCall("SetMonitorProperty", [String(monId), "refresh_hz", Math.round(hz)], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'refresh_hz' " + Math.round(hz))
+        asyncMonFetchTimer.restart()
+    }
+
+    function sendDisplayWearSensor(monId, enabled) {
+        root.monError = ""
+        rpcCall("SetMonitorProperty", [String(monId), "wear_sensor", enabled ? 1 : 0], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'wear_sensor' " + (enabled ? 1 : 0))
+    }
+
     function sendAmbient(enabled) {
         root.ambientOn = enabled
         if (enabled) root.fading = false
@@ -516,11 +756,11 @@ PlasmoidItem {
         }
     }
 
-    // Unified watchdog timer to clear stuck in-flight flags if a D-Bus call times out
+    // Unified watchdog timer to clear stuck in-flight flags if a D-Bus/RPC call times out
     Timer {
-        interval: 1000
+        interval: 1200
         repeat: false
-        running: root.hsvInFlight || root.kbdHsvInFlight || root.kbdBriInFlight
+        running: root.hsvInFlight || root.kbdHsvInFlight || root.kbdBriInFlight || root.scrollBriInFlight
         onTriggered: {
             if (root.hsvInFlight) {
                 root.hsvInFlight = false
@@ -541,6 +781,12 @@ PlasmoidItem {
                 if (root.kbdBriPending) {
                     root.kbdBriPending = false
                     root.flushKeyboardBrightness()
+                }
+            }
+            if (root.scrollBriInFlight) {
+                root.scrollBriInFlight = false
+                if (root.scrollBriPending !== 0) {
+                    scrollFlushTimer.restart()
                 }
             }
         }
@@ -672,6 +918,27 @@ PlasmoidItem {
         onTriggered: root.refreshState()
     }
 
+    // Reconnect timer for zero-poll /events push stream
+    Timer {
+        id: eventReconnectTimer
+        interval: 200
+        repeat: false
+        onTriggered: {
+            if (!root.bridgeUrl || !root.bridgeToken) {
+                root.loadBridgeConfig()
+            } else {
+                root.startEventStream()
+            }
+        }
+    }
+
+    Timer {
+        id: allBriDebounce
+        interval: 55
+        repeat: false
+        onTriggered: root.sendAllDisplaysBrightness(root.allDisplaysAvgBri)
+    }
+
     onExpandedChanged: function() {
         if (root.expanded) {
             if (!root.bridgeUrl) root.loadBridgeConfig()
@@ -773,20 +1040,28 @@ PlasmoidItem {
     }
 
     fullRepresentation: Item {
-        implicitWidth: Kirigami.Units.gridUnit * 19
-        implicitHeight: mainCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+        readonly property real maxPopupHeight: Kirigami.Units.gridUnit * 32
+        readonly property real desiredHeight: mainCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+        implicitWidth: Kirigami.Units.gridUnit * 19.5
+        implicitHeight: Math.min(desiredHeight, maxPopupHeight)
         Layout.preferredWidth: implicitWidth
         Layout.preferredHeight: implicitHeight
         Layout.minimumWidth: Kirigami.Units.gridUnit * 17
-        Layout.minimumHeight: implicitHeight
+        Layout.minimumHeight: Math.min(desiredHeight, Kirigami.Units.gridUnit * 20)
+        Layout.maximumHeight: maxPopupHeight
 
-        ColumnLayout {
-            id: mainCol
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.smallSpacing
+        PlasmaComponents.ScrollView {
+            id: mainScroll
+            anchors.fill: parent
+            contentWidth: availableWidth
+            PlasmaComponents.ScrollBar.horizontal.policy: PlasmaComponents.ScrollBar.AlwaysOff
+
+            ColumnLayout {
+                id: mainCol
+                width: mainScroll.availableWidth - Kirigami.Units.largeSpacing * 2
+                x: Kirigami.Units.largeSpacing
+                y: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing
 
             // ===================== SCENE PRESETS =====================
             RowLayout {
@@ -806,10 +1081,17 @@ PlasmoidItem {
             // ===================== SECTION 1: RGB LIGHTING =====================
             RowLayout {
                 Layout.fillWidth: true
+                PlasmaComponents.ToolButton {
+                    icon.name: root.rgbExpanded ? "arrow-down" : "arrow-right"
+                    display: PlasmaComponents.AbstractButton.IconOnly
+                    implicitWidth: Kirigami.Units.iconSizes.small + 4
+                    implicitHeight: Kirigami.Units.iconSizes.small + 4
+                    onClicked: root.rgbExpanded = !root.rgbExpanded
+                }
                 Rectangle {
-                    width: 18
-                    height: 18
-                    radius: 9
+                    width: 16
+                    height: 16
+                    radius: 8
                     color: root.powerOn ? root.hsvColor(root.hue, root.saturation, root.brightness) : "#444444"
                     border.color: Kirigami.Theme.disabledTextColor
                     border.width: 1
@@ -818,12 +1100,23 @@ PlasmoidItem {
                     text: root.hasLgRgb ? "Hexagon RGB" : root.kbdName
                     font.bold: true
                     Layout.fillWidth: true
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.rgbExpanded = !root.rgbExpanded
+                    }
                 }
                 PlasmaComponents.Switch {
-                    checked: root.powerOn
+                    id: powerSwitch
+                    Binding { target: powerSwitch; property: "checked"; value: root.powerOn }
                     onToggled: root.sendPower(checked)
                 }
             }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: root.rgbExpanded
+                spacing: Kirigami.Units.smallSpacing
 
             RowLayout {
                 Layout.fillWidth: true
@@ -998,7 +1291,8 @@ PlasmoidItem {
                     Layout.fillWidth: true
                 }
                 PlasmaComponents.Switch {
-                    checked: root.fading
+                    id: fadeSwitch
+                    Binding { target: fadeSwitch; property: "checked"; value: root.fading }
                     onToggled: root.sendFade(checked)
                 }
             }
@@ -1038,9 +1332,11 @@ PlasmoidItem {
                     Layout.fillWidth: true
                 }
                 PlasmaComponents.Switch {
-                    checked: root.ambientOn
+                    id: ambientSwitch
+                    Binding { target: ambientSwitch; property: "checked"; value: root.ambientOn }
                     onToggled: root.sendAmbient(checked)
                 }
+            }
             }
 
             // ===================== SECTION 2: INDEPENDENT QMK / LAPTOP KEYBOARD =====================
@@ -1052,6 +1348,13 @@ PlasmoidItem {
             RowLayout {
                 Layout.fillWidth: true
                 visible: root.kbdPresent || root.internalKbdPresent
+                PlasmaComponents.ToolButton {
+                    icon.name: root.kbdExpanded ? "arrow-down" : "arrow-right"
+                    display: PlasmaComponents.AbstractButton.IconOnly
+                    implicitWidth: Kirigami.Units.iconSizes.small + 4
+                    implicitHeight: Kirigami.Units.iconSizes.small + 4
+                    onClicked: root.kbdExpanded = !root.kbdExpanded
+                }
                 Rectangle {
                     width: 14
                     height: 14
@@ -1069,12 +1372,23 @@ PlasmoidItem {
                     font.bold: true
                     elide: Text.ElideRight
                     Layout.fillWidth: true
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.kbdExpanded = !root.kbdExpanded
+                    }
                 }
                 PlasmaComponents.Switch {
-                    checked: root.kbdPower
+                    id: kbdPowerSwitch
+                    Binding { target: kbdPowerSwitch; property: "checked"; value: root.kbdPower }
                     onToggled: root.sendKeyboardPower(checked)
                 }
             }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: (root.kbdPresent || root.internalKbdPresent) && root.kbdExpanded && root.kbdPower
+                spacing: Kirigami.Units.smallSpacing
 
             RowLayout {
                 Layout.fillWidth: true
@@ -1085,8 +1399,9 @@ PlasmoidItem {
                     opacity: 0.75
                 }
                 PlasmaComponents.ComboBox {
+                    id: kbdTargetCombo
+                    implicitWidth: Kirigami.Units.gridUnit * 10
                     Layout.fillWidth: true
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 10
                     model: ["External QMK", "Internal (Lid Open)", "Both"]
                     currentIndex: root.kbdTarget === "internal" ? 1 : (root.kbdTarget === "both" ? 2 : 0)
                     onActivated: function(idx) {
@@ -1105,7 +1420,8 @@ PlasmoidItem {
                     Layout.fillWidth: true
                 }
                 PlasmaComponents.Switch {
-                    checked: root.syncKeyboard
+                    id: kbdSyncSwitch
+                    Binding { target: kbdSyncSwitch; property: "checked"; value: root.syncKeyboard }
                     onToggled: root.sendKeyboardSync(checked)
                 }
             }
@@ -1154,7 +1470,7 @@ PlasmoidItem {
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: root.kbdPresent && root.kbdPower
+                visible: (root.kbdPresent || root.internalKbdPresent) && root.kbdPower
                 PlasmaComponents.Label {
                     text: "Keyboard Brightness"
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1171,7 +1487,7 @@ PlasmoidItem {
             PlasmaComponents.Slider {
                 id: kbdBriSlider
                 Layout.fillWidth: true
-                visible: root.kbdPresent && root.kbdPower
+                visible: (root.kbdPresent || root.internalKbdPresent) && root.kbdPower
                 from: 0.0
                 to: 1.0
                 stepSize: 0.01
@@ -1197,8 +1513,8 @@ PlasmoidItem {
                 }
                 PlasmaComponents.ComboBox {
                     id: kbdEffectCombo
+                    implicitWidth: Kirigami.Units.gridUnit * 10
                     Layout.fillWidth: true
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 10
                     textRole: "label"
                     model: root.qmkEffectsModel
                     currentIndex: {
@@ -1244,67 +1560,124 @@ PlasmoidItem {
                     }
                 }
             }
+            }
 
             // ===================== SECTION 2B: WLED / HOME ASSISTANT ACCESSORIES =====================
-            Repeater {
-                model: root.accessories
+            Kirigami.Separator {
+                Layout.fillWidth: true
+                visible: accessoriesModel.count > 0
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                visible: accessoriesModel.count > 0
+                PlasmaComponents.ToolButton {
+                    icon.name: root.accExpanded ? "arrow-down" : "arrow-right"
+                    display: PlasmaComponents.AbstractButton.IconOnly
+                    implicitWidth: Kirigami.Units.iconSizes.small + 4
+                    implicitHeight: Kirigami.Units.iconSizes.small + 4
+                    onClicked: root.accExpanded = !root.accExpanded
+                }
+                PlasmaComponents.Label {
+                    text: "Accessories (" + accessoriesModel.count + ")"
+                    font.bold: true
+                    Layout.fillWidth: true
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.accExpanded = !root.accExpanded
+                    }
+                }
+                PlasmaComponents.Label {
+                    text: root.accExpanded ? "Hide" : "Show"
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    opacity: 0.65
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: accessoriesModel.count > 0 && root.accExpanded
+                spacing: Kirigami.Units.smallSpacing
+
+                Repeater {
+                    model: accessoriesModel
                 delegate: ColumnLayout {
                     id: accSection
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
-                    property real localBri: modelData.brightness !== undefined ? modelData.brightness : 0.8
-                    property real localHue: modelData.hue !== undefined ? modelData.hue : 190.0
-                    property bool localSync: !!modelData.sync
-                    property bool localFade: !!modelData.fading
 
                     Timer {
                         id: accBriDebounce
                         interval: 65
                         repeat: false
-                        onTriggered: root.sendAccessoryBrightness(modelData.id, accSection.localBri)
+                        onTriggered: root.sendAccessoryBrightness(model.accId, model.brightness)
                     }
 
                     Timer {
                         id: accHueDebounce
                         interval: 55
                         repeat: false
-                        onTriggered: root.sendAccessoryHSV(modelData.id, accSection.localHue, 1.0, accSection.localBri)
+                        onTriggered: root.sendAccessoryHSV(model.accId, model.hue, 1.0, model.brightness)
                     }
 
                     Kirigami.Separator { Layout.fillWidth: true }
 
                     RowLayout {
                         Layout.fillWidth: true
+                        Rectangle {
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: model.lastError.length > 0 ? Kirigami.Theme.negativeTextColor : (model.power ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor)
+                            PlasmaComponents.ToolTip.visible: accStatusHover.containsMouse && model.lastError.length > 0
+                            PlasmaComponents.ToolTip.text: model.lastError
+                            MouseArea {
+                                id: accStatusHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                            }
+                        }
                         PlasmaComponents.Label {
-                            text: modelData.name || modelData.id
+                            text: model.name
                             font.bold: true
                             elide: Text.ElideRight
+                            opacity: model.lastError.length > 0 ? 0.7 : 1.0
                             Layout.fillWidth: true
                         }
                         PlasmaComponents.Switch {
-                            checked: !!modelData.power
-                            onToggled: root.sendAccessoryPower(modelData.id, checked)
+                            id: accPowerSwitch
+                            Binding { target: accPowerSwitch; property: "checked"; value: model.power }
+                            onToggled: {
+                                root.accEditTs[model.accId] = Date.now()
+                                accessoriesModel.setProperty(index, "power", checked)
+                                root.sendAccessoryPower(model.accId, checked)
+                            }
                         }
                     }
 
                     RowLayout {
                         Layout.fillWidth: true
-                        visible: !!modelData.power
+                        visible: model.power
                         PlasmaComponents.CheckBox {
+                            id: accSyncChk
                             text: "Sync"
-                            checked: accSection.localSync
+                            Binding { target: accSyncChk; property: "checked"; value: model.sync }
                             onToggled: {
-                                accSection.localSync = checked
-                                root.sendAccessorySync(modelData.id, checked)
+                                root.accEditTs[model.accId] = Date.now()
+                                accessoriesModel.setProperty(index, "sync", checked)
+                                root.sendAccessorySync(model.accId, checked)
                             }
                         }
                         PlasmaComponents.CheckBox {
+                            id: accFadeChk
                             text: "Fade"
-                            visible: !accSection.localSync
-                            checked: accSection.localFade
+                            visible: !model.sync
+                            Binding { target: accFadeChk; property: "checked"; value: model.fading }
                             onToggled: {
-                                accSection.localFade = checked
-                                root.sendAccessoryFade(modelData.id, checked)
+                                root.accEditTs[model.accId] = Date.now()
+                                accessoriesModel.setProperty(index, "fading", checked)
+                                root.sendAccessoryFade(model.accId, checked)
                             }
                         }
                         PlasmaComponents.Slider {
@@ -1316,16 +1689,24 @@ PlasmoidItem {
                             Binding {
                                 target: accSlider
                                 property: "value"
-                                value: accSection.localBri
+                                value: model.brightness
                                 when: !accSlider.pressed
                             }
                             onMoved: {
-                                accSection.localBri = value
+                                root.accEditTs[model.accId] = Date.now()
+                                accessoriesModel.setProperty(index, "brightness", value)
                                 accBriDebounce.restart()
+                            }
+                            onPressedChanged: {
+                                if (!pressed && accBriDebounce.running) {
+                                    accBriDebounce.stop()
+                                    root.accEditTs[model.accId] = Date.now()
+                                    root.sendAccessoryBrightness(model.accId, model.brightness)
+                                }
                             }
                         }
                         PlasmaComponents.Label {
-                            text: Math.round(accSection.localBri * 100) + "%"
+                            text: Math.round(model.brightness * 100) + "%"
                             font.pointSize: Kirigami.Theme.smallFont.pointSize
                             opacity: 0.75
                         }
@@ -1334,7 +1715,7 @@ PlasmoidItem {
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 2
-                        visible: !!modelData.power && !accSection.localSync && !accSection.localFade
+                        visible: model.power && !model.sync && !model.fading
                         Rectangle {
                             Layout.fillWidth: true
                             height: 6
@@ -1359,46 +1740,96 @@ PlasmoidItem {
                             Binding {
                                 target: accHueSlider
                                 property: "value"
-                                value: accSection.localHue
+                                value: model.hue
                                 when: !accHueSlider.pressed
                             }
                             onMoved: {
-                                accSection.localHue = value
+                                root.accEditTs[model.accId] = Date.now()
+                                accessoriesModel.setProperty(index, "hue", value)
                                 accHueDebounce.restart()
+                            }
+                            onPressedChanged: {
+                                if (!pressed && accHueDebounce.running) {
+                                    accHueDebounce.stop()
+                                    root.accEditTs[model.accId] = Date.now()
+                                    root.sendAccessoryHSV(model.accId, model.hue, 1.0, model.brightness)
+                                }
                             }
                         }
                     }
                 }
+                }
             }
 
-            // ===================== SECTION 3: ACTIVE DISPLAY BRIGHTNESS =====================
+            // ===================== SECTION 3: ACTIVE DISPLAY BRIGHTNESS & RAYNEO XR =====================
+            Kirigami.Separator {
+                Layout.fillWidth: true
+                visible: root.reachableDisplayCount > 1
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: root.reachableDisplayCount > 1
+                spacing: 2
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Kirigami.Icon {
+                        source: "video-display-brightness"
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                    }
+                    PlasmaComponents.Label {
+                        text: "All Displays (" + root.reachableDisplayCount + ")"
+                        font.bold: true
+                        Layout.fillWidth: true
+                    }
+                    PlasmaComponents.Label {
+                        text: root.allDisplaysAvgBri + "%"
+                        opacity: 0.8
+                    }
+                }
+
+                PlasmaComponents.Slider {
+                    id: allDisplaysSlider
+                    Layout.fillWidth: true
+                    from: 0
+                    to: 100
+                    stepSize: 1
+                    onPressedChanged: {
+                        root.monDragActive = pressed
+                        if (!pressed && allBriDebounce.running) {
+                            allBriDebounce.stop()
+                            root.sendAllDisplaysBrightness(root.allDisplaysAvgBri)
+                        }
+                    }
+                    Binding {
+                        target: allDisplaysSlider
+                        property: "value"
+                        value: root.allDisplaysAvgBri
+                        when: !allDisplaysSlider.pressed
+                    }
+                    onMoved: {
+                        var v = Math.round(value)
+                        root.allBriEditTs = Date.now()
+                        root.allDisplaysAvgBri = v
+                        allBriDebounce.restart()
+                    }
+                }
+            }
+
             Repeater {
-                model: root.monitors
+                model: monitorsModel
                 delegate: ColumnLayout {
                     id: dispSection
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
 
-                    property int localBri: (modelData.brightness !== undefined && modelData.brightness >= 0) ? modelData.brightness : 50
-                    property bool localPower: (modelData.power !== undefined) ? !!modelData.power : true
-
-                    Connections {
-                        target: root
-                        function onMonitorsChanged() {
-                            if (!dispSlider.pressed && modelData.brightness !== undefined && modelData.brightness >= 0) {
-                                dispSection.localBri = modelData.brightness
-                            }
-                            if (modelData.power !== undefined) {
-                                dispSection.localPower = !!modelData.power
-                            }
-                        }
-                    }
-
                     Timer {
                         id: dispBriDebounce
-                        interval: 85
+                        interval: 60
                         repeat: false
-                        onTriggered: root.sendDisplayBrightness(modelData.id, dispSection.localBri)
+                        onTriggered: root.sendDisplayBrightness(model.monId, model.brightness)
                     }
 
                     Kirigami.Separator {
@@ -1408,29 +1839,52 @@ PlasmoidItem {
                     RowLayout {
                         Layout.fillWidth: true
                         PlasmaComponents.Label {
-                            text: modelData.name || "Display"
+                            text: root.shortDisplayName(model.name)
                             font.bold: true
                             elide: Text.ElideRight
-                            opacity: dispSection.localPower ? 1.0 : 0.55
+                            opacity: (model.power && model.reachable) ? 1.0 : 0.55
                             Layout.fillWidth: true
+                            PlasmaComponents.ToolTip.visible: dispNameHover.containsMouse
+                            PlasmaComponents.ToolTip.text: model.name + (model.backendLabel ? (" (" + model.backendLabel + ")") : "") + (!model.reachable ? " - Offline" : "")
+                            MouseArea {
+                                id: dispNameHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                            }
                         }
                         PlasmaComponents.Label {
-                            text: dispSection.localBri + "%"
+                            visible: !model.reachable
+                            text: "Offline"
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            opacity: 0.6
+                        }
+                        PlasmaComponents.Label {
+                            visible: model.supportsRayneo
+                            text: "HW"
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            opacity: 0.6
+                        }
+                        PlasmaComponents.Label {
+                            visible: model.reachable
+                            text: model.brightness + "%"
                             opacity: 0.8
                         }
                         PlasmaComponents.ToolButton {
+                            id: dispPowerBtn
                             icon.name: "system-shutdown"
                             checkable: true
-                            checked: dispSection.localPower
+                            Binding { target: dispPowerBtn; property: "checked"; value: model.power }
                             display: PlasmaComponents.AbstractButton.IconOnly
                             implicitWidth: Kirigami.Units.iconSizes.smallMedium + 6
                             implicitHeight: Kirigami.Units.iconSizes.smallMedium + 6
-                            opacity: dispSection.localPower ? 1.0 : 0.45
+                            opacity: model.power ? 1.0 : 0.45
                             PlasmaComponents.ToolTip.visible: hovered
-                            PlasmaComponents.ToolTip.text: dispSection.localPower ? "Turn display off / standby" : "Wake display"
+                            PlasmaComponents.ToolTip.text: model.power ? "Turn display off / standby" : "Wake display"
                             onClicked: {
-                                dispSection.localPower = !dispSection.localPower
-                                root.sendDisplayPower(modelData.id, dispSection.localPower)
+                                var nextPwr = !model.power
+                                root.monEditTs[model.monId] = Date.now()
+                                monitorsModel.setProperty(index, "power", nextPwr)
+                                root.sendDisplayPower(model.monId, nextPwr)
                             }
                         }
                     }
@@ -1438,19 +1892,110 @@ PlasmoidItem {
                     PlasmaComponents.Slider {
                         id: dispSlider
                         Layout.fillWidth: true
+                        visible: model.reachable
                         from: 0
                         to: 100
                         stepSize: 1
-                        onPressedChanged: root.monDragActive = pressed
+                        onPressedChanged: {
+                            root.monDragActive = pressed
+                            if (!pressed && dispBriDebounce.running) {
+                                dispBriDebounce.stop()
+                                root.monEditTs[model.monId] = Date.now()
+                                root.sendDisplayBrightness(model.monId, model.brightness)
+                            }
+                        }
                         Binding {
                             target: dispSlider
                             property: "value"
-                            value: dispSection.localBri
+                            value: model.brightness
                             when: !dispSlider.pressed
                         }
                         onMoved: {
-                            dispSection.localBri = Math.round(value)
+                            var v = Math.round(value)
+                            root.monEditTs[model.monId] = Date.now()
+                            monitorsModel.setProperty(index, "brightness", v)
                             dispBriDebounce.restart()
+                        }
+                    }
+
+                    // Conditional RayNeo Air 3s XR controls (2D/SBS, 60/120Hz, Wear Auto-Sleep)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: model.supportsRayneo
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            PlasmaComponents.Button {
+                                Layout.fillWidth: true
+                                text: "2D"
+                                highlighted: !model.sbsEnabled
+                                onClicked: {
+                                    if (model.sbsEnabled) {
+                                        root.monEditTs[model.monId] = Date.now()
+                                        monitorsModel.setProperty(index, "sbsEnabled", false)
+                                        root.sendDisplaySbs(model.monId, false)
+                                    }
+                                }
+                            }
+
+                            PlasmaComponents.Button {
+                                Layout.fillWidth: true
+                                text: "3D SBS"
+                                highlighted: model.sbsEnabled
+                                onClicked: {
+                                    if (!model.sbsEnabled) {
+                                        root.monEditTs[model.monId] = Date.now()
+                                        monitorsModel.setProperty(index, "sbsEnabled", true)
+                                        monitorsModel.setProperty(index, "refreshHz", 60)
+                                        root.sendDisplaySbs(model.monId, true)
+                                    }
+                                }
+                            }
+
+                            PlasmaComponents.Button {
+                                Layout.fillWidth: true
+                                text: "60Hz"
+                                highlighted: model.refreshHz <= 60
+                                onClicked: {
+                                    root.monEditTs[model.monId] = Date.now()
+                                    monitorsModel.setProperty(index, "refreshHz", 60)
+                                    root.sendDisplayRefresh(model.monId, 60)
+                                }
+                            }
+
+                            PlasmaComponents.Button {
+                                Layout.fillWidth: true
+                                text: "120Hz"
+                                enabled: !model.sbsEnabled
+                                highlighted: model.refreshHz >= 100 && !model.sbsEnabled
+                                onClicked: {
+                                    root.monEditTs[model.monId] = Date.now()
+                                    monitorsModel.setProperty(index, "refreshHz", 120)
+                                    root.sendDisplayRefresh(model.monId, 120)
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            PlasmaComponents.Label {
+                                text: "Wear Auto-Sleep"
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                opacity: 0.75
+                                Layout.fillWidth: true
+                            }
+                            PlasmaComponents.Switch {
+                                id: wearSensorSwitch
+                                Binding { target: wearSensorSwitch; property: "checked"; value: model.wearSensorEnabled }
+                                onToggled: {
+                                    root.monEditTs[model.monId] = Date.now()
+                                    monitorsModel.setProperty(index, "wearSensorEnabled", checked)
+                                    root.sendDisplayWearSensor(model.monId, checked)
+                                }
+                            }
                         }
                     }
                 }
@@ -1467,7 +2012,8 @@ PlasmoidItem {
                     Layout.fillWidth: true
                 }
                 PlasmaComponents.Switch {
-                    checked: root.autoOffOnLock
+                    id: lockAutoSwitch
+                    Binding { target: lockAutoSwitch; property: "checked"; value: root.autoOffOnLock }
                     onToggled: root.sendAutoOffOnLock(checked)
                 }
             }
@@ -1486,6 +2032,7 @@ PlasmoidItem {
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
+            }
             }
         }
     }

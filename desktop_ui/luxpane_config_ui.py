@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -49,11 +50,12 @@ class LuxPaneConfigWindow(QWidget):
     hue_zones_done = pyqtSignal(object)
     ha_lights_done = pyqtSignal(object)
     openrgb_done = pyqtSignal(object)
+    save_done = pyqtSignal(str)
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("LuxPane Settings")
-        self.setMinimumSize(560, 680)
+        self.setMinimumSize(780, 620)
         self._bus = dbus.SessionBus()
         self._accessories: list[dict] = []
         self._tvs: list[dict] = []
@@ -68,6 +70,7 @@ class LuxPaneConfigWindow(QWidget):
         self.hue_zones_done.connect(self._on_hue_zones_done)
         self.ha_lights_done.connect(self._on_ha_lights_done)
         self.openrgb_done.connect(self._on_openrgb_done)
+        self.save_done.connect(self._on_save_done)
         self.load_config()
 
     def _iface(self) -> dbus.Interface:
@@ -118,20 +121,124 @@ class LuxPaneConfigWindow(QWidget):
             }
             QCheckBox { color: #e5e9f0; spacing: 6px; }
             QLabel[muted="true"] { color: #9aa3b2; font-size: 12px; font-weight: normal; }
+            QListWidget#navSidebar {
+                background-color: #10131a;
+                border: 1px solid #262c3a;
+                border-radius: 8px;
+                padding: 4px;
+                outline: 0;
+            }
+            QListWidget#navSidebar::item {
+                padding: 10px 12px;
+                border-radius: 6px;
+                margin: 2px 0;
+                color: #b8c2d4;
+                font-weight: 500;
+            }
+            QListWidget#navSidebar::item:hover {
+                background-color: #1c2230;
+                color: #ffffff;
+            }
+            QListWidget#navSidebar::item:selected {
+                background-color: #2563eb;
+                color: #ffffff;
+                font-weight: bold;
+            }
+            QLabel[pill="ok"] {
+                background-color: #143326;
+                color: #4ade80;
+                border: 1px solid #1f5c41;
+                border-radius: 10px;
+                padding: 2px 9px;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QLabel[pill="warn"] {
+                background-color: #3b2614;
+                color: #fbbf24;
+                border: 1px solid #6b431d;
+                border-radius: 10px;
+                padding: 2px 9px;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QLabel[pill="off"] {
+                background-color: #1f2430;
+                color: #9aa3b2;
+                border: 1px solid #32394a;
+                border-radius: 10px;
+                padding: 2px 9px;
+                font-size: 11px;
+            }
             """
         )
+
+    def _set_pill(self, lbl: QLabel, state: str, text: str) -> None:
+        lbl.setText(text)
+        lbl.setProperty("pill", state)
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
+
+    def _make_scroll_page(self) -> tuple[QScrollArea, QVBoxLayout]:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(4, 2, 8, 8)
+        lay.setSpacing(12)
+        scroll.setWidget(body)
+        return scroll, lay
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 12, 12, 12)
         outer.setSpacing(10)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        body = QWidget()
-        layout = QVBoxLayout(body)
-        layout.setSpacing(12)
+        # Top live connection status pills bar
+        pill_bar = QHBoxLayout()
+        pill_bar.setSpacing(8)
+        self._pill_daemon = QLabel("Daemon: Checking...")
+        self._pill_ha = QLabel("HA MQTT: Disabled")
+        self._pill_orgb = QLabel("OpenRGB: Disabled")
+        self._pill_hdr = QLabel("Auto-Profiles: Idle")
+        for p in (self._pill_daemon, self._pill_ha, self._pill_orgb, self._pill_hdr):
+            p.setProperty("pill", "off")
+            pill_bar.addWidget(p)
+        pill_bar.addStretch(1)
+        outer.addLayout(pill_bar)
+
+        # Main split: left category sidebar + right stacked pages
+        split = QHBoxLayout()
+        split.setSpacing(12)
+
+        self._nav = QListWidget()
+        self._nav.setObjectName("navSidebar")
+        self._nav.setFixedWidth(185)
+        for title in (
+            "General & Schedule",
+            "Accessories & Hue",
+            "Smart TVs",
+            "Automation & OLED",
+            "HA MQTT & PC RGB",
+        ):
+            self._nav.addItem(title)
+
+        self._pages = QStackedWidget()
+        self._nav.currentRowChanged.connect(self._pages.setCurrentIndex)
+        split.addWidget(self._nav)
+        split.addWidget(self._pages, 1)
+        outer.addLayout(split, 1)
+
+        page_gen, lay_gen = self._make_scroll_page()
+        page_acc, lay_acc = self._make_scroll_page()
+        page_tv, lay_tv = self._make_scroll_page()
+        page_auto, lay_auto = self._make_scroll_page()
+        page_net, lay_net = self._make_scroll_page()
+        for pg in (page_gen, page_acc, page_tv, page_auto, page_net):
+            self._pages.addWidget(pg)
+        self._nav.setCurrentRow(0)
+        layout = lay_gen
 
         # ---- 1. Keyboard & General ----
         grp_gen = QGroupBox("Keyboard Target && General")
@@ -232,8 +339,10 @@ class LuxPaneConfigWindow(QWidget):
         self._sched_summary.setProperty("muted", True)
         fs.addRow("Computed Schedule:", self._sched_summary)
         layout.addWidget(grp_sched)
+        lay_gen.addStretch(1)
 
         # ---- 3. Local & LAN Auto-Discovery ----
+        layout = lay_acc
         grp_lan = QGroupBox("Local && LAN Auto-Discovery (HyperHDR / Hyperion / WLED / HA / Smart TVs)")
         lv = QVBoxLayout(grp_lan)
         scan_bar = QHBoxLayout()
@@ -255,6 +364,7 @@ class LuxPaneConfigWindow(QWidget):
         av = QVBoxLayout(grp_acc)
         self._acc_list = QListWidget()
         self._acc_list.setMaximumHeight(110)
+        self._acc_list.currentRowChanged.connect(self._on_accessory_selected)
         av.addWidget(self._acc_list)
 
         af = QFormLayout()
@@ -299,9 +409,15 @@ class LuxPaneConfigWindow(QWidget):
         ab = QHBoxLayout()
         add_acc_btn = QPushButton("Add Accessory")
         add_acc_btn.clicked.connect(self._add_accessory)
+        upd_acc_btn = QPushButton("Update Selected")
+        upd_acc_btn.clicked.connect(self._update_accessory)
+        tog_acc_btn = QPushButton("Enable / Disable")
+        tog_acc_btn.clicked.connect(self._toggle_accessory_enabled)
         rm_acc_btn = QPushButton("Remove Selected")
         rm_acc_btn.clicked.connect(self._remove_accessory)
         ab.addWidget(add_acc_btn)
+        ab.addWidget(upd_acc_btn)
+        ab.addWidget(tog_acc_btn)
         ab.addWidget(rm_acc_btn)
         ab.addStretch(1)
         av.addLayout(ab)
@@ -332,12 +448,15 @@ class LuxPaneConfigWindow(QWidget):
         zone_row.addWidget(add_hue_btn)
         hf.addRow("Zone / Room:", zone_row)
         layout.addWidget(grp_hue)
+        lay_acc.addStretch(1)
 
         # ---- 5. Smart TVs (LG webOS SSAP / Samsung Tizen) ----
+        layout = lay_tv
         grp_tv = QGroupBox("Smart TVs Connected as Monitors (LG webOS SSAP / Samsung Tizen)")
         tvv = QVBoxLayout(grp_tv)
         self._tv_list = QListWidget()
         self._tv_list.setMaximumHeight(90)
+        self._tv_list.currentRowChanged.connect(self._on_tv_selected)
         tvv.addWidget(self._tv_list)
 
         tf = QFormLayout()
@@ -374,8 +493,10 @@ class LuxPaneConfigWindow(QWidget):
         tb.addStretch(1)
         tvv.addLayout(tb)
         layout.addWidget(grp_tv)
+        lay_tv.addStretch(1)
 
         # ---- 6. Per-App, Fullscreen & HDR Auto-Profiles ----
+        layout = lay_auto
         grp_ap = QGroupBox("Per-App, Fullscreen && HDR Auto-Profiles")
         apv = QVBoxLayout(grp_ap)
         apf = QFormLayout()
@@ -463,8 +584,10 @@ class LuxPaneConfigWindow(QWidget):
         self._oled_tv_sync = QCheckBox("Auto Wake (WoL + SSAP) && Sleep paired Smart TVs with PC Sleep / Lock")
         of.addRow("", self._oled_tv_sync)
         layout.addWidget(grp_oled)
+        lay_auto.addStretch(1)
 
         # ---- 8. Home Assistant Bi-Directional MQTT Discovery ----
+        layout = lay_net
         grp_hab = QGroupBox("Home Assistant Two-Way MQTT Discovery (Expose PC as HA Device)")
         hbf = QFormLayout(grp_hab)
         self._hab_en = QCheckBox("Expose LuxPane monitors, RGB, keyboard && scenes to Home Assistant via MQTT")
@@ -554,21 +677,19 @@ class LuxPaneConfigWindow(QWidget):
         self._pc_status.setProperty("muted", True)
         pcv.addWidget(self._pc_status)
         layout.addWidget(grp_pc)
-
-        scroll.setWidget(body)
-        outer.addWidget(scroll, 1)
+        lay_net.addStretch(1)
 
         # Bottom status + Save button bar
         bar = QHBoxLayout()
         self._status_lbl = QLabel("")
         self._status_lbl.setProperty("muted", True)
-        save_btn = QPushButton("Save && Apply Settings")
-        save_btn.setObjectName("primaryBtn")
-        save_btn.clicked.connect(self.save_config)
+        self._save_btn = QPushButton("Save && Apply Settings")
+        self._save_btn.setObjectName("primaryBtn")
+        self._save_btn.clicked.connect(self.save_config)
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.close)
         bar.addWidget(self._status_lbl, 1)
-        bar.addWidget(save_btn)
+        bar.addWidget(self._save_btn)
         bar.addWidget(close_btn)
         outer.addLayout(bar)
 
@@ -622,7 +743,9 @@ class LuxPaneConfigWindow(QWidget):
     def load_config(self) -> None:
         try:
             cfg = json.loads(str(self._iface().GetConfigJson()))
+            self._set_pill(self._pill_daemon, "ok", "Daemon: Online")
         except Exception as exc:
+            self._set_pill(self._pill_daemon, "warn", "Daemon: Unreachable")
             self._status_lbl.setText(f"Daemon error: {exc}")
             return
 
@@ -690,11 +813,14 @@ class LuxPaneConfigWindow(QWidget):
         if hb.get("enabled"):
             if cfg.get("ha_bridge_connected"):
                 self._hab_status.setText(f"Connected to {hb.get('host')}:{hb.get('port')} (luxpane/{hb.get('node_id')})")
+                self._set_pill(self._pill_ha, "ok", "HA MQTT: Connected")
             else:
                 err_s = str(cfg.get("ha_bridge_error") or "Connecting...")
                 self._hab_status.setText(f"Offline: {err_s}")
+                self._set_pill(self._pill_ha, "warn", "HA MQTT: Offline")
         else:
             self._hab_status.setText("Disabled")
+            self._set_pill(self._pill_ha, "off", "HA MQTT: Disabled")
 
         pc = cfg.get("pc_rgb") or {}
         self._pc_en.setChecked(bool(pc.get("enabled", False)))
@@ -710,13 +836,27 @@ class LuxPaneConfigWindow(QWidget):
         self._pc_cat_kbd.setChecked(bool(cats.get("keyboards", False)))
         self._pc_cat_other.setChecked(bool(cats.get("other", True)))
         self._pc_dev_list.clear()
-        for d in cfg.get("pc_rgb_devices") or []:
+        pc_devs = cfg.get("pc_rgb_devices") or []
+        for d in pc_devs:
             self._pc_dev_list.addItem(f"[{d.get('type_label', 'Device')}] {d.get('name')} ({d.get('leds', 0)} LEDs)")
         if pc.get("enabled"):
             if cfg.get("pc_rgb_connected"):
-                self._pc_status.setText(f"Connected to OpenRGB SDK ({len(cfg.get('pc_rgb_devices') or [])} device(s))")
+                self._pc_status.setText(f"Connected to OpenRGB SDK ({len(pc_devs)} device(s))")
+                self._set_pill(self._pill_orgb, "ok", f"OpenRGB: {len(pc_devs)} dev")
             else:
                 self._pc_status.setText(f"OpenRGB SDK offline: {cfg.get('pc_rgb_error') or 'Not connected'}")
+                self._set_pill(self._pill_orgb, "warn", "OpenRGB: Offline")
+        else:
+            self._set_pill(self._pill_orgb, "off", "OpenRGB: Disabled")
+
+        if cfg.get("hdr_active"):
+            self._set_pill(self._pill_hdr, "ok", "HDR: Active")
+        elif cfg.get("active_trigger"):
+            self._set_pill(self._pill_hdr, "ok", f"Profile: {cfg.get('active_trigger')}")
+        elif ap.get("enabled"):
+            self._set_pill(self._pill_hdr, "off", "Auto-Profiles: Watching")
+        else:
+            self._set_pill(self._pill_hdr, "off", "Auto-Profiles: Off")
 
         self._refresh_lists()
         self._status_lbl.setText("Loaded settings from luxpane.service")
@@ -816,11 +956,87 @@ class LuxPaneConfigWindow(QWidget):
         self._refresh_lists()
         self._status_lbl.setText(f"Added '{name}' (click Save & Apply)")
 
+    def _on_accessory_selected(self, row: int) -> None:
+        if row < 0 or row >= len(self._accessories):
+            return
+        a = self._accessories[row]
+        t_idx = self._acc_type.findData(str(a.get("type", "")))
+        if t_idx >= 0:
+            self._acc_type.setCurrentIndex(t_idx)
+        self._acc_name.setText(str(a.get("name", "")))
+        self._acc_host.setText(str(a.get("url") or a.get("host") or ""))
+        if a.get("port"):
+            try:
+                self._acc_port.setValue(int(a["port"]))
+            except Exception:
+                pass
+        self._acc_entity.setText(str(a.get("entity_id") or a.get("topic") or ""))
+        self._acc_token.setText(str(a.get("token") or a.get("password") or ""))
+        self._acc_user.setText(str(a.get("username") or ""))
+
+    def _update_accessory(self) -> None:
+        row = self._acc_list.currentRow()
+        if row < 0 or row >= len(self._accessories):
+            self._status_lbl.setText("Select an accessory to update first")
+            return
+        old = dict(self._accessories[row])
+        kind = str(self._acc_type.currentData())
+        host = self._acc_host.text().strip()
+        if not host:
+            self._status_lbl.setText("Host / URL is required")
+            return
+        old["type"] = kind
+        old["name"] = self._acc_name.text().strip() or old.get("name") or f"{kind} ({host})"
+        if kind == "homeassistant_rest":
+            old["url"] = host if host.startswith(("http://", "https://")) else f"http://{host}:8123"
+            old["host"] = host
+            old["token"] = self._acc_token.text().strip()
+            old["entity_id"] = self._acc_entity.text().strip()
+        elif kind == "homeassistant_mqtt":
+            old["host"] = host
+            old["port"] = int(self._acc_port.value())
+            old["topic"] = self._acc_entity.text().strip()
+            old["username"] = self._acc_user.text().strip()
+            old["password"] = self._acc_token.text().strip()
+        elif kind == "wled":
+            old["host"] = host
+        elif kind == "hyperhdr":
+            old["host"] = host
+            old["port"] = int(self._acc_port.value())
+            old["token"] = self._acc_token.text().strip()
+        elif kind == "vobot_mini_dock":
+            old["host"] = host
+            old["port"] = 19520
+        self._accessories[row] = old
+        self._refresh_lists()
+        self._acc_list.setCurrentRow(row)
+        self._status_lbl.setText(f"Updated '{old['name']}' (click Save & Apply)")
+
+    def _toggle_accessory_enabled(self) -> None:
+        row = self._acc_list.currentRow()
+        if 0 <= row < len(self._accessories):
+            cur = bool(self._accessories[row].get("enabled", True))
+            self._accessories[row]["enabled"] = not cur
+            self._refresh_lists()
+            self._acc_list.setCurrentRow(row)
+            state_lbl = "Enabled" if not cur else "Disabled"
+            self._status_lbl.setText(f"{state_lbl} '{self._accessories[row].get('name')}' (click Save & Apply)")
+
     def _remove_accessory(self) -> None:
         row = self._acc_list.currentRow()
         if 0 <= row < len(self._accessories):
             self._accessories.pop(row)
             self._refresh_lists()
+
+    def _on_tv_selected(self, row: int) -> None:
+        if row < 0 or row >= len(self._tvs):
+            return
+        t = self._tvs[row]
+        t_idx = self._tv_type.findData(str(t.get("type", "lg_webos")))
+        if t_idx >= 0:
+            self._tv_type.setCurrentIndex(t_idx)
+        self._tv_name.setText(str(t.get("name", "")))
+        self._tv_ip.setText(str(t.get("host") or t.get("ip") or ""))
 
     def _add_tv(self) -> None:
         ip = self._tv_ip.text().strip()
@@ -1113,15 +1329,28 @@ class LuxPaneConfigWindow(QWidget):
                 },
             },
         }
-        try:
-            err = str(self._iface().SaveConfigJson(json.dumps(payload)))
-            if err:
-                self._status_lbl.setText(f"Save error: {err}")
-            else:
-                self._status_lbl.setText("Settings saved and applied.")
-                self.load_config()
-        except Exception as exc:
-            self._status_lbl.setText(f"D-Bus error: {exc}")
+        self._save_btn.setEnabled(False)
+        self._status_lbl.setText("Saving and applying settings...")
+        raw_payload = json.dumps(payload)
+
+        def worker() -> None:
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                err = str(iface.SaveConfigJson(raw_payload))
+            except Exception as exc:
+                err = f"D-Bus error: {exc}"
+            self.save_done.emit(err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_save_done(self, err: str) -> None:
+        self._save_btn.setEnabled(True)
+        if err:
+            self._status_lbl.setText(f"Save error: {err}")
+        else:
+            self._status_lbl.setText("Settings saved and applied.")
+            self.load_config()
 
 
 def main() -> int:

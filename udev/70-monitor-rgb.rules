@@ -14,6 +14,9 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="043e", ATTRS{idProduct}=="9a40", MODE="0660
 SUBSYSTEM=="usb", ATTRS{idVendor}=="2109", ATTRS{idProduct}=="8883", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="2109", ATTRS{idProduct}=="8884", MODE="0660", TAG+="uaccess"
 
+# RayNeo Air 3s / 3s Pro / 4 Pro XR Glasses (T&A Mobile Phones)
+KERNEL=="hidraw*", ATTRS{idVendor}=="1bbb", ATTRS{idProduct}=="af50", MODE="0660", TAG+="uaccess"
+
 # Keychron QMK / VIA / Vial Keyboards (VID 0x3434)
 # Setting power/persist=0 forces a clean USB re-enumeration after s2idle suspend instead of
 # an xHCI port reset that can leave Keychron's STM32 LED driver latched in software suspend.

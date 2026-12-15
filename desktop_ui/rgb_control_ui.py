@@ -22,10 +22,13 @@ import math
 import os
 import socket
 import sys
+import threading
+import time
+import urllib.request
 from pathlib import Path
 
 import dbus
-from PyQt6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer
+from PyQt6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QCursor, QGuiApplication, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -36,6 +39,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -130,6 +134,8 @@ class RainbowBar(QWidget):
 class ControlPanelWindow(QWidget):
     """Single-pane dark control window for RGB, QMK keyboard, and active display brightness."""
 
+    push_event_sig = pyqtSignal(dict)
+
     def __init__(self, popup_mode: bool = False):
         flags = Qt.WindowType.Window
         if popup_mode:
@@ -149,6 +155,14 @@ class ControlPanelWindow(QWidget):
         self._fading = False
         self._ambient = False
         self._acc_widgets: dict[str, dict] = {}
+        self._mon_widgets: dict[str, dict] = {}
+        self._mon_edit_ts: dict[str, float] = {}
+        self._all_bri_edit_ts = 0.0
+        self._push_stop = threading.Event()
+        self._all_bri_timer = QTimer(self)
+        self._all_bri_timer.setSingleShot(True)
+        self._all_bri_timer.setInterval(55)
+        self._all_bri_timer.timeout.connect(self._commit_all_bri)
         self._period = 15.0
         self._kbd_power = True
         self._sync_kbd = False
@@ -179,7 +193,49 @@ class ControlPanelWindow(QWidget):
 
         self._apply_stylesheet()
         self._build_ui()
+        self.push_event_sig.connect(self._on_push_event)
         self.refresh_all()
+        self._start_push_listener()
+
+    def _start_push_listener(self) -> None:
+        """Zero-poll long-poll listener on the daemon's localhost /events bridge."""
+        bridge_file = Path.home() / ".config" / "luxpane" / "local_bridge.json"
+
+        def worker() -> None:
+            seq = 0
+            mon_seq = 0
+            while not self._push_stop.is_set():
+                try:
+                    if not bridge_file.exists():
+                        self._push_stop.wait(2.0)
+                        continue
+                    cfg = json.loads(bridge_file.read_text(encoding="utf-8"))
+                    base_url = str(cfg.get("url", "")).replace("/rpc", "/events")
+                    token = str(cfg.get("token", ""))
+                    if not base_url or not token:
+                        self._push_stop.wait(2.0)
+                        continue
+                    req = urllib.request.Request(
+                        f"{base_url}?since={seq}&mon={mon_seq}",
+                        headers={"X-LuxPane-Token": token},
+                        method="GET",
+                    )
+                    with urllib.request.urlopen(req, timeout=28.0) as resp:
+                        ev = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    seq = int(ev.get("seq", seq))
+                    mon_seq = int(ev.get("mon_seq", mon_seq))
+                    if ev.get("changed"):
+                        self.push_event_sig.emit(ev)
+                except Exception:
+                    self._push_stop.wait(1.5)
+
+        threading.Thread(target=worker, name="luxpane-ui-events", daemon=True).start()
+
+    def _on_push_event(self, ev: dict) -> None:
+        if ev.get("state") and not self._hue_slider.isSliderDown():
+            self.refresh_rgb_state()
+        if ev.get("monitors"):
+            self.refresh_monitors(force=False)
 
     def _iface(self) -> dbus.Interface:
         obj = self._bus.get_object(BUS_NAME, OBJ_PATH)
@@ -237,9 +293,20 @@ class ControlPanelWindow(QWidget):
         return line
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._body = QWidget(self._scroll)
+        root = QVBoxLayout(self._body)
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(8)
+        self._scroll.setWidget(self._body)
+        outer.addWidget(self._scroll)
 
         # Scene Presets row
         self._scene_btns: dict[str, QPushButton] = {}
@@ -438,6 +505,28 @@ class ControlPanelWindow(QWidget):
         self._acc_layout.setContentsMargins(0, 0, 0, 0)
         self._acc_layout.setSpacing(6)
         root.addWidget(self._acc_box)
+
+        # Master "All Displays" brightness control (visible when >1 reachable display)
+        self._all_disp_box = QWidget()
+        adl = QVBoxLayout(self._all_disp_box)
+        adl.setContentsMargins(0, 0, 0, 0)
+        adl.setSpacing(4)
+        adl.addWidget(self._sep())
+        adh = QHBoxLayout()
+        self._all_disp_lbl = QLabel("All Displays")
+        self._all_disp_lbl.setStyleSheet("font-weight: bold;")
+        self._all_disp_val = QLabel("50%")
+        self._all_disp_val.setProperty("muted", True)
+        adh.addWidget(self._all_disp_lbl, 1)
+        adh.addWidget(self._all_disp_val)
+        adl.addLayout(adh)
+        self._all_disp_slider = QSlider(Qt.Orientation.Horizontal)
+        self._all_disp_slider.setRange(0, 100)
+        self._all_disp_slider.valueChanged.connect(self._on_all_bri_moved)
+        self._all_disp_slider.sliderReleased.connect(self._on_all_bri_released)
+        adl.addWidget(self._all_disp_slider)
+        self._all_disp_box.setVisible(False)
+        root.addWidget(self._all_disp_box)
 
         # Active Display Brightness container (populated dynamically)
         self._displays_box = QWidget()
@@ -746,25 +835,100 @@ class ControlPanelWindow(QWidget):
         p.end()
         return QIcon(pix)
 
+    def _on_all_bri_moved(self, val: int) -> None:
+        if self._syncing:
+            return
+        now = time.monotonic()
+        self._all_bri_edit_ts = now
+        self._all_disp_val.setText(f"{val}%")
+        for mid, w in self._mon_widgets.items():
+            if w["slider"].isVisible():
+                self._mon_edit_ts[mid] = now
+                w["slider"].blockSignals(True)
+                w["slider"].setValue(val)
+                w["slider"].blockSignals(False)
+                w["vl"].setText(f"{val}%")
+        self._all_bri_timer.start()
+
+    def _on_all_bri_released(self) -> None:
+        if self._all_bri_timer.isActive():
+            self._all_bri_timer.stop()
+            self._commit_all_bri()
+
+    def _commit_all_bri(self) -> None:
+        self._all_bri_edit_ts = time.monotonic()
+        try:
+            self._iface().SetAllMonitorsBrightness(int(self._all_disp_slider.value()), False)
+        except Exception as e:
+            self._set_error(str(e))
+
+    def _sync_all_displays_bar(self, monitors: list[dict]) -> None:
+        vals = [
+            int(m.get("brightness", 50))
+            for m in monitors
+            if m.get("reachable", True) is not False and int(m.get("brightness", -1)) >= 0
+        ]
+        self._all_disp_box.setVisible(len(vals) > 1)
+        if len(vals) > 1:
+            self._all_disp_lbl.setText(f"All Displays ({len(vals)})")
+            if (time.monotonic() - self._all_bri_edit_ts) > 1.2 and not self._all_disp_slider.isSliderDown():
+                avg = int(round(sum(vals) / len(vals)))
+                self._all_disp_slider.blockSignals(True)
+                self._all_disp_slider.setValue(avg)
+                self._all_disp_slider.blockSignals(False)
+                self._all_disp_val.setText(f"{avg}%")
+
     def refresh_monitors(self, force: bool = False) -> None:
         try:
             monitors = json.loads(str(self._iface().GetAllMonitorsJson(bool(force))))
         except Exception:
             return
 
-        # Clear existing dynamic display widgets
+        self._sync_all_displays_bar(monitors)
+        now = time.monotonic()
+        ids = [str(m.get("id", "")) for m in monitors]
+        if ids == list(self._mon_widgets.keys()):
+            # Update existing sliders in-place without destroying active drags or debounce timers
+            for mon in monitors:
+                mid = str(mon.get("id", ""))
+                w = self._mon_widgets.get(mid)
+                if not w:
+                    continue
+                recent = (now - self._mon_edit_ts.get(mid, 0.0)) < 1.2
+                bri = int(mon.get("brightness", 50))
+                if bri < 0:
+                    bri = 50
+                mon_power = bool(mon.get("power", True))
+                reachable = mon.get("reachable", True) is not False
+                w["slider"].setVisible(reachable)
+                w["vl"].setVisible(reachable)
+                if not recent and not w["slider"].isSliderDown():
+                    w["slider"].blockSignals(True)
+                    w["slider"].setValue(bri)
+                    w["slider"].blockSignals(False)
+                    w["vl"].setText(f"{bri}%")
+                if not recent:
+                    w["pbtn"].blockSignals(True)
+                    w["pbtn"].setChecked(mon_power)
+                    w["pbtn"].setIcon(self._make_power_icon(mon_power))
+                    w["pbtn"].blockSignals(False)
+            return
+
+        # Clear existing dynamic display widgets only when monitor list membership changes
+        self._mon_widgets.clear()
         while self._displays_layout.count():
             item = self._displays_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
         for mon in monitors:
-            mon_id = mon.get("id", "")
-            name = mon.get("name", "Display")
+            mon_id = str(mon.get("id", ""))
+            name = str(mon.get("name", "Display"))
             bri = int(mon.get("brightness", 50))
             if bri < 0:
                 bri = 50
             mon_power = bool(mon.get("power", True))
+            reachable = mon.get("reachable", True) is not False
 
             card = QWidget(self._displays_box)
             cl = QVBoxLayout(card)
@@ -777,6 +941,7 @@ class ControlPanelWindow(QWidget):
             nl.setStyleSheet("font-weight: bold;")
             vl = QLabel(f"{bri}%")
             vl.setProperty("muted", True)
+            vl.setVisible(reachable)
             pbtn = QPushButton()
             pbtn.setCheckable(True)
             pbtn.setChecked(mon_power)
@@ -792,17 +957,20 @@ class ControlPanelWindow(QWidget):
             sl = QSlider(Qt.Orientation.Horizontal)
             sl.setRange(0, 100)
             sl.setValue(bri)
+            sl.setVisible(reachable)
 
             deb = QTimer(card)
             deb.setSingleShot(True)
-            deb.setInterval(85)
+            deb.setInterval(65)
 
             def make_handlers(m_id: str, val_lbl: QLabel, slider: QSlider, timer: QTimer, btn: QPushButton):
                 def on_val(v: int) -> None:
+                    self._mon_edit_ts[m_id] = time.monotonic()
                     val_lbl.setText(f"{v}%")
                     timer.start()
 
                 def on_commit() -> None:
+                    self._mon_edit_ts[m_id] = time.monotonic()
                     try:
                         err = str(self._iface().SetMonitorProperty(m_id, "brightness", int(slider.value())))
                         if err:
@@ -810,7 +978,13 @@ class ControlPanelWindow(QWidget):
                     except Exception as e:
                         self._set_error(str(e))
 
+                def on_released() -> None:
+                    if timer.isActive():
+                        timer.stop()
+                        on_commit()
+
                 def on_pwr(checked: bool) -> None:
+                    self._mon_edit_ts[m_id] = time.monotonic()
                     btn.setIcon(self._make_power_icon(checked))
                     try:
                         err = str(self._iface().SetMonitorProperty(m_id, "power", 1 if checked else 0))
@@ -820,13 +994,18 @@ class ControlPanelWindow(QWidget):
                         self._set_error(str(e))
 
                 slider.valueChanged.connect(on_val)
+                slider.sliderReleased.connect(on_released)
                 timer.timeout.connect(on_commit)
                 btn.toggled.connect(on_pwr)
 
             make_handlers(mon_id, vl, sl, deb, pbtn)
             cl.addWidget(sl)
             self._displays_layout.addWidget(card)
+            self._mon_widgets[mon_id] = {"slider": sl, "vl": vl, "pbtn": pbtn}
 
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        max_h = int(screen.availableGeometry().height() * 0.80) if screen else 720
+        self.setMaximumHeight(max_h)
         self.adjustSize()
 
     # ------------------------------------------------------------------

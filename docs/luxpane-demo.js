@@ -32,6 +32,11 @@
     wledBri: 0.80,
     scrLg: 52,
     scrGb: 34,
+    scrLgOn: true,
+    scrGbOn: true,
+    rgbOpen: true,
+    kbdOpen: true,
+    accOpen: true,
     autoOffLock: true,
     locked: false,
     activeScene: "",
@@ -42,6 +47,12 @@
     card: root.querySelector(".rgb-widget-card"),
     hexSvg: root.querySelector(".rgb-hex-svg"),
     hexRing: root.querySelector(".rgb-hex-ring"),
+    rgbBody: document.getElementById("demo-rgb-body"),
+    rgbToggle: document.getElementById("demo-rgb-toggle"),
+    kbdToggle: document.getElementById("demo-kbd-toggle"),
+    accBody: document.getElementById("demo-acc-body"),
+    accToggle: document.getElementById("demo-acc-toggle"),
+    accStatusDot: document.getElementById("demo-acc-dot"),
     power: document.getElementById("demo-power"),
     hex: document.getElementById("demo-hex"),
     meta: document.getElementById("demo-meta"),
@@ -72,10 +83,14 @@
     wledHue: document.getElementById("demo-wled-hue"),
     wledBri: document.getElementById("demo-wled-bri"),
     wledBriVal: document.getElementById("demo-wled-bri-val"),
+    scrAll: document.getElementById("demo-scr-all"),
+    scrAllVal: document.getElementById("demo-scr-all-val"),
     scrLg: document.getElementById("demo-scr-lg"),
     scrLgVal: document.getElementById("demo-scr-lg-val"),
+    scrLgPwr: document.getElementById("demo-scr-lg-pwr"),
     scrGb: document.getElementById("demo-scr-gb"),
     scrGbVal: document.getElementById("demo-scr-gb-val"),
+    scrGbPwr: document.getElementById("demo-scr-gb-pwr"),
     scrLgBadge: document.getElementById("demo-tile-lg"),
     scrGbBadge: document.getElementById("demo-tile-gb"),
     keyGrid: document.getElementById("demo-key-grid"),
@@ -145,6 +160,7 @@
     if (els.wledBri) els.wledBri.value = String(Math.round(state.wledBri * 100));
     if (els.scrLg) els.scrLg.value = String(state.scrLg);
     if (els.scrGb) els.scrGb.value = String(state.scrGb);
+    if (els.scrAll) els.scrAll.value = String(Math.round((state.scrLg + state.scrGb) / 2));
     if (els.lockAuto) els.lockAuto.checked = state.autoOffLock;
     syncSceneButtons();
   }
@@ -211,12 +227,27 @@
     if (els.periodVal) els.periodVal.textContent = `${state.period}s`;
     if (els.kbdBriVal) els.kbdBriVal.textContent = `${Math.round(state.kbdBri * 100)}%`;
     if (els.wledBriVal) els.wledBriVal.textContent = `${Math.round(state.wledBri * 100)}%`;
-    if (els.scrLgVal) els.scrLgVal.textContent = `${state.scrLg}%`;
-    if (els.scrGbVal) els.scrGbVal.textContent = `${state.scrGb}%`;
-    if (els.scrLgBadge) els.scrLgBadge.textContent = `LG 27GS95QE-B (${state.scrLg}%)`;
-    if (els.scrGbBadge) els.scrGbBadge.textContent = `Gigabyte M27QA (${state.scrGb}%)`;
+    if (els.scrLgVal) els.scrLgVal.textContent = state.scrLgOn ? `${state.scrLg}%` : "Standby";
+    if (els.scrGbVal) els.scrGbVal.textContent = state.scrGbOn ? `${state.scrGb}%` : "Standby";
+    if (els.scrAllVal) els.scrAllVal.textContent = `${Math.round((state.scrLg + state.scrGb) / 2)}%`;
+    if (els.scrLgPwr) els.scrLgPwr.classList.toggle("off", !state.scrLgOn);
+    if (els.scrGbPwr) els.scrGbPwr.classList.toggle("off", !state.scrGbOn);
+    if (els.scrLgBadge) {
+      els.scrLgBadge.textContent = state.scrLgOn ? `LG 27GS95QE-B (${state.scrLg}%)` : "LG 27GS95QE-B (Standby)";
+      els.scrLgBadge.classList.toggle("standby", !state.scrLgOn);
+    }
+    if (els.scrGbBadge) {
+      els.scrGbBadge.textContent = state.scrGbOn ? `Gigabyte M27QA (${state.scrGb}%)` : "Gigabyte M27QA (Standby)";
+      els.scrGbBadge.classList.toggle("standby", !state.scrGbOn);
+    }
 
-    if (els.kbdControls) els.kbdControls.classList.toggle("rgb-hidden", !state.kbdPower);
+    if (els.rgbBody) els.rgbBody.classList.toggle("rgb-hidden", !state.rgbOpen);
+    if (els.rgbToggle) els.rgbToggle.classList.toggle("collapsed", !state.rgbOpen);
+    if (els.kbdControls) els.kbdControls.classList.toggle("rgb-hidden", !state.kbdPower || !state.kbdOpen);
+    if (els.kbdToggle) els.kbdToggle.classList.toggle("collapsed", !state.kbdOpen);
+    if (els.accBody) els.accBody.classList.toggle("rgb-hidden", !state.accOpen);
+    if (els.accToggle) els.accToggle.classList.toggle("collapsed", !state.accOpen);
+    if (els.accStatusDot) els.accStatusDot.classList.toggle("off", !state.wledPower);
     if (els.kbdHueBox) els.kbdHueBox.classList.toggle("rgb-hidden", !state.kbdPower || state.syncKbd || state.kbdEffect !== "solid");
     if (els.kbdEffRow) els.kbdEffRow.classList.toggle("rgb-hidden", !state.kbdPower || state.syncKbd);
     if (els.wledFadeWrap) els.wledFadeWrap.classList.toggle("rgb-hidden", !state.wledPower || state.wledSync);
@@ -312,8 +343,35 @@
   onRange(els.wledHue, () => { state.wledHue = Number(els.wledHue.value); state.wledSync = false; state.wledFade = false; syncInputsFromState(); render(); });
   onRange(els.wledBri, () => { state.wledBri = Number(els.wledBri.value) / 100; render(); });
 
-  onRange(els.scrLg, () => { state.scrLg = Number(els.scrLg.value); render(); });
-  onRange(els.scrGb, () => { state.scrGb = Number(els.scrGb.value); render(); });
+  onRange(els.scrAll, () => {
+    const v = Number(els.scrAll.value);
+    state.scrLg = v;
+    state.scrGb = v;
+    if (els.scrLg) els.scrLg.value = String(v);
+    if (els.scrGb) els.scrGb.value = String(v);
+    render();
+  });
+  onRange(els.scrLg, () => {
+    state.scrLg = Number(els.scrLg.value);
+    if (els.scrAll) els.scrAll.value = String(Math.round((state.scrLg + state.scrGb) / 2));
+    render();
+  });
+  onRange(els.scrGb, () => {
+    state.scrGb = Number(els.scrGb.value);
+    if (els.scrAll) els.scrAll.value = String(Math.round((state.scrLg + state.scrGb) / 2));
+    render();
+  });
+  if (els.scrLgPwr) els.scrLgPwr.addEventListener("click", () => { state.scrLgOn = !state.scrLgOn; render(); });
+  if (els.scrGbPwr) els.scrGbPwr.addEventListener("click", () => { state.scrGbOn = !state.scrGbOn; render(); });
+  root.querySelectorAll("[data-collapse]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const k = el.dataset.collapse;
+      if (k === "rgb") state.rgbOpen = !state.rgbOpen;
+      else if (k === "kbd") state.kbdOpen = !state.kbdOpen;
+      else if (k === "acc") state.accOpen = !state.accOpen;
+      render();
+    });
+  });
   if (els.lockAuto) els.lockAuto.addEventListener("change", () => { state.autoOffLock = els.lockAuto.checked; render(); });
   if (els.lockBtn) els.lockBtn.addEventListener("click", () => { state.locked = !state.locked; render(); });
 

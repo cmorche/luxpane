@@ -13,6 +13,9 @@ Supported backends (selected automatically per monitor in capability priority or
    - Works even when DisplayPort MST hubs or Thunderbolt docks block DDC/CI over video cables.
 3. gigabyte_usb (/dev/bus/usb/BBB/DDD, VID 0x2109 PID 0x8883):
    - Controls Gigabyte M-series OSD Sidekick registers and KVM switching over USB control transfers.
+3b. rayneo_usb (/dev/hidrawX, VID 0x1BBB PID 0xAF50):
+   - Controls RayNeo Air 3s / 3s Pro / 4 Pro XR glasses via native USB HID (hardware brightness,
+     3D SBS / 2D switching, 60/120 Hz panel refresh, wear auto-sleep) + KDE KScreen power/mode sync.
 4. kde_screenbrightness (org.kde.ScreenBrightness session D-Bus API):
    - Universal brightness control for KDE Plasma 6.2+ (covers MST-docked displays without USB-DDC,
      Wayland HDR brightness scaling, and internal laptop eDP panels).
@@ -31,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -39,6 +43,7 @@ from typing import Any
 
 import gigabyte_m27q
 import lg_monitor_ddc
+import rayneo_hid
 import tv_control
 
 STANDARD_INPUTS = [
@@ -74,6 +79,8 @@ def _monitors_match(name_a: str, name_b: str) -> bool:
         return True
     if ("M27Q" in ta and "M27Q" in tb) or ("GIGABYTE" in ta and "GIGABYTE" in tb):
         return True
+    if ("RAYNEO" in ta or "SMARTGLASSES" in ta) and ("RAYNEO" in tb or "SMARTGLASSES" in tb):
+        return True
     return False
 
 
@@ -87,7 +94,7 @@ def _discover_ddcutil() -> list[dict]:
         return []
     try:
         proc = subprocess.run(
-            [exe, "detect", "--brief"],
+            [exe, "--syslog=NEVER", "detect", "--brief"],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -154,7 +161,7 @@ def _read_ddcutil_state(bus_num: int, brightness_only: bool = False) -> dict:
     vcps = ["10"] if brightness_only else ["10", "12", "60", "62", "8d", "14", "c0"]
     try:
         proc = subprocess.run(
-            [exe, "--bus", str(bus_num), "--terse", "--sleep-multiplier", "0.5", "getvcp", *vcps],
+            [exe, "--syslog=NEVER", "--bus", str(bus_num), "--terse", "--sleep-multiplier", "0.5", "getvcp", *vcps],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -205,7 +212,7 @@ def _set_ddcutil_vcp(bus_num: int, vcp: int, val: int) -> str:
         return "ddcutil not installed"
     try:
         proc = subprocess.run(
-            [exe, "--bus", str(bus_num), "--sleep-multiplier", "0.5", "setvcp", f"0x{vcp:02x}", str(int(val))],
+            [exe, "--syslog=NEVER", "--bus", str(bus_num), "--sleep-multiplier", "0.5", "setvcp", f"0x{vcp:02x}", str(int(val))],
             capture_output=True,
             text=True,
             timeout=4.0,
@@ -225,11 +232,12 @@ def _set_ddcutil_vcp(bus_num: int, vcp: int, val: int) -> str:
 def _discover_lg_usb() -> list[dict]:
     results = []
     for d in lg_monitor_ddc.discover_lg_hid_i2c():
-        # Verify responsiveness with a quick VCP 0x10 read so phantom interfaces are skipped.
+        # Verify responsiveness under _LG_DDC_LOCK so we never open a second competing
+        # hidraw fd alongside _LG_DDC_HANDLE while a slider write or VCP read is active.
         try:
-            with lg_monitor_ddc.LGHidI2C(d["path"]) as mon:
-                if mon.get_vcp(0x10, retries=2) is None:
-                    continue
+            bri = _run_lg_ddc(d["path"], lambda mon: mon.get_vcp(0x10, retries=2))
+            if bri is None:
+                continue
         except PermissionError:
             # Keep the entry so the UI can surface a clear udev permission message.
             pass
@@ -252,17 +260,21 @@ def _discover_lg_usb() -> list[dict]:
 
 def _read_lg_usb_state(dev_path: str, brightness_only: bool = False) -> dict:
     try:
-        with lg_monitor_ddc.LGHidI2C(dev_path) as mon:
-            bri = mon.get_vcp(0x10, retries=2)
+        def _query(mon: lg_monitor_ddc.LGHidI2C) -> tuple:
+            b = mon.get_vcp(0x10, retries=2)
             if brightness_only:
-                con = vol = mut = inp = pre = hrs = None
-            else:
-                con = mon.get_vcp(0x12, retries=2)
-                vol = mon.get_vcp(0x62, retries=2)
-                mut = mon.get_vcp(0x8D, retries=1)
-                inp = mon.get_vcp(0x60, retries=2)
-                pre = mon.get_vcp(0x14, retries=1)
-                hrs = mon.get_vcp(0xC0, retries=1)
+                return (b, None, None, None, None, None, None)
+            return (
+                b,
+                mon.get_vcp(0x12, retries=2),
+                mon.get_vcp(0x62, retries=2),
+                mon.get_vcp(0x8D, retries=1),
+                mon.get_vcp(0x60, retries=2),
+                mon.get_vcp(0x14, retries=1),
+                mon.get_vcp(0xC0, retries=1),
+            )
+
+        bri, con, vol, mut, inp, pre, hrs = _run_lg_ddc(dev_path, _query)
         return {
             "brightness": bri[0] if bri else -1,
             "contrast": con[0] if con else -1,
@@ -349,6 +361,80 @@ def _read_gigabyte_usb_state(dev_path: str, brightness_only: bool = False) -> di
 
 
 # ---------------------------------------------------------------------------
+# Backend 3b: RayNeo Air XR Glasses (1BBB:AF50) + KScreen Wayland
+# ---------------------------------------------------------------------------
+
+_RAYNEO_STATE_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _discover_rayneo_usb() -> list[dict]:
+    devs = rayneo_hid.discover_rayneo_hid()
+    if not devs:
+        return []
+    results = []
+    kout = rayneo_hid.find_kscreen_output()
+    for d in devs:
+        suffix = d["serial"] or d["hidraw"]
+        results.append(
+            {
+                "id": f"rayneo_usb:{suffix}",
+                "name": "RayNeo Air 3s",
+                "backend": "rayneo_usb",
+                "backend_label": f"RayNeo HID ({d['path']})",
+                "path": d["path"],
+                "connector": kout["connector"] if kout else "",
+            }
+        )
+    return results
+
+
+def _read_rayneo_usb_state(dev_path: str, brightness_only: bool = False) -> dict:
+    kout = rayneo_hid.find_kscreen_output()
+    connector = kout["connector"] if kout else ""
+    cached = _RAYNEO_STATE_CACHE.setdefault(
+        dev_path, {"brightness": 60, "wear_sensor_enabled": True}
+    )
+    info: dict[str, Any] = {}
+    err = ""
+    if not brightness_only:
+        try:
+            with rayneo_hid.RayNeoHID(dev_path) as xr:
+                info = xr.get_device_info()
+        except PermissionError as e:
+            err = f"Permission denied ({e.filename}). Install udev/70-monitor-rgb.rules."
+        except Exception as e:
+            err = str(e)
+
+    return {
+        "brightness": int(cached.get("brightness", 60)),
+        "power": bool(kout["enabled"]) if kout else True,
+        "contrast": -1,
+        "volume": -1,
+        "muted": None,
+        "input": -1,
+        "color_preset": -1,
+        "hours": -1,
+        "connector": connector,
+        "sbs_enabled": bool(kout["sbs"]) if kout else False,
+        "refresh_hz": int(kout["refresh_hz"]) if kout else 60,
+        "wear_sensor_enabled": bool(cached.get("wear_sensor_enabled", True)),
+        "board_id": info.get("board_id_hex", ""),
+        "hw_rev": info.get("hw_rev", ""),
+        "supports_contrast": False,
+        "supports_volume": False,
+        "supports_mute": False,
+        "supports_input": False,
+        "supports_color_preset": False,
+        "supports_standby": bool(connector),
+        "supports_kvm": False,
+        "supports_rayneo": True,
+        "inputs": [],
+        "color_presets": [],
+        "error": err,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Backend 4: KDE PowerDevil org.kde.ScreenBrightness (D-Bus)
 # ---------------------------------------------------------------------------
 
@@ -414,6 +500,11 @@ def _read_kde_state(kde_name: str) -> dict:
         }
     except Exception as e:
         return {"error": str(e)}
+
+
+def _get_kde_brightness(kde_name: str) -> int:
+    st = _read_kde_state(kde_name)
+    return int(st.get("brightness", -1))
 
 
 def _set_kde_brightness(kde_name: str, pct: int) -> str:
@@ -647,7 +738,7 @@ def _run_lg_ddc(preferred_path: str, fn: Any) -> Any:
 def discover_monitors(include_internal: bool = False, force_refresh: bool = False) -> list[dict]:
     """
     Discover all controllable monitors in parallel and deduplicate overlapping backends.
-    Priority order per physical display: lg_usb_ddc > gigabyte_usb > ddcutil > kde_screenbrightness.
+    Priority order per physical display: lg_usb_ddc > gigabyte_usb > rayneo_usb > ddcutil > kde_screenbrightness.
     Results are cached in memory for 20s (invalidated on DisplayAdded/DisplayRemoved or force_refresh=True).
     """
     global _DESC_CACHE_TS
@@ -657,19 +748,22 @@ def discover_monitors(include_internal: bool = False, force_refresh: bool = Fals
             cached = _DESC_LIST_ALL if include_internal else _DESC_LIST_EXT
             return [dict(m) for m in cached]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         f_lg = pool.submit(_discover_lg_usb)
         f_gb = pool.submit(_discover_gigabyte_usb)
+        f_xr = pool.submit(_discover_rayneo_usb)
         f_ddc = pool.submit(_discover_ddcutil)
         f_kde = pool.submit(_discover_kde_displays)
         lg_list = f_lg.result()
         gb_list = f_gb.result()
+        xr_list = f_xr.result()
         ddc_list = f_ddc.result()
         kde_displays = f_kde.result()
 
     base_primary: list[dict] = []
     base_primary.extend(lg_list)
     base_primary.extend(gb_list)
+    base_primary.extend(xr_list)
     for ddc_mon in ddc_list:
         if not any(_monitors_match(ddc_mon["name"], p["name"]) for p in base_primary):
             base_primary.append(ddc_mon)
@@ -685,8 +779,9 @@ def discover_monitors(include_internal: bool = False, force_refresh: bool = Fals
                     matched = p
                     break
             if matched is not None:
-                if len(kde_mon["name"]) > len(matched["name"]) or "Monitor" in matched["name"]:
-                    matched["name"] = kde_mon["name"]
+                if matched.get("backend") != "rayneo_usb":
+                    if len(kde_mon["name"]) > len(matched["name"]) or "Monitor" in matched["name"]:
+                        matched["name"] = kde_mon["name"]
                 matched["kde_name"] = kde_mon["kde_name"]
             else:
                 out.append(dict(kde_mon))
@@ -734,6 +829,24 @@ def discover_monitors(include_internal: bool = False, force_refresh: bool = Fals
     return [dict(m) for m in (all_list if include_internal else ext_list)]
 
 
+_SMART_TV_BRI_CACHE: dict[str, int] = {}
+
+
+def _probe_smart_tv_reachable(ip: str, tv_type: str, timeout: float = 0.22) -> bool:
+    """Fast non-blocking TCP check so offline/standby LAN TVs do not stall tray scroll."""
+    host = str(ip or "").strip()
+    if not host:
+        return False
+    ports = (3000, 3001) if tv_type == "lg_webos" else (8002, 8001)
+    for port in ports:
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def get_all_monitors_state(include_internal: bool = False, brightness_only: bool = False, force_refresh: bool = False) -> list[dict]:
     """Discover monitors and populate each monitor's live control values concurrently."""
     monitors = discover_monitors(include_internal=include_internal, force_refresh=force_refresh)
@@ -743,34 +856,11 @@ def get_all_monitors_state(include_internal: bool = False, brightness_only: bool
     def read_one(m: dict) -> dict:
         backend = m["backend"]
         if backend == "lg_usb_ddc":
-            try:
-                if brightness_only:
-                    bri, _mx = _run_lg_ddc(m["path"], lambda dev: dev.get_vcp(0x10))
-                    st = {
-                        "brightness": bri,
-                        "contrast": -1,
-                        "volume": -1,
-                        "muted": None,
-                        "input": -1,
-                        "color_preset": -1,
-                        "hours": -1,
-                        "supports_contrast": False,
-                        "supports_volume": False,
-                        "supports_mute": False,
-                        "supports_input": False,
-                        "supports_color_preset": False,
-                        "supports_standby": True,
-                        "supports_kvm": False,
-                        "inputs": [],
-                        "color_presets": [],
-                        "error": "",
-                    }
-                else:
-                    st = _read_lg_usb_state(m["path"], brightness_only=False)
-            except Exception as exc:
-                st = {"error": str(exc)}
+            st = _read_lg_usb_state(m["path"], brightness_only=brightness_only)
         elif backend == "gigabyte_usb":
             st = _read_gigabyte_usb_state(m["path"], brightness_only=brightness_only)
+        elif backend == "rayneo_usb":
+            st = _read_rayneo_usb_state(m["path"], brightness_only=brightness_only)
         elif backend == "ddcutil":
             st = _read_ddcutil_state(m["bus"], brightness_only=brightness_only)
         elif backend == "kde_screenbrightness":
@@ -780,8 +870,11 @@ def get_all_monitors_state(include_internal: bool = False, brightness_only: bool
         elif backend == "sysfs_backlight":
             st = _read_sysfs_backlight_state(m["sysfs_path"])
         elif backend == "smart_tv":
+            online = _probe_smart_tv_reachable(str(m.get("tv_ip", "")), str(m.get("tv_type", "lg_webos")))
             st = {
-                "brightness": 50,
+                "brightness": _SMART_TV_BRI_CACHE.get(m["id"], 50),
+                "power": online,
+                "reachable": online,
                 "contrast": -1,
                 "volume": -1,
                 "muted": None,
@@ -819,7 +912,8 @@ _SAVED_PRE_OFF_BRI: dict[str, int] = {}
 def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
     """
     Update a property ('brightness', 'contrast', 'volume', 'mute', 'input', 'color_preset',
-    'power', 'standby', 'kvm_toggle') on the monitor identified by monitor_id.
+    'power', 'standby', 'kvm_toggle', 'sbs', 'refresh_hz', 'wear_sensor') on the monitor
+    identified by monitor_id.
     Uses O(1) cached descriptors and persistent LG USB-DDC handle for low-latency slider drags.
     """
     with _DESC_CACHE_LOCK:
@@ -891,6 +985,53 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
         except Exception as e:
             return str(e)
 
+    if backend == "rayneo_usb":
+        dev_path = target["path"]
+        cached = _RAYNEO_STATE_CACHE.setdefault(
+            dev_path, {"brightness": 60, "wear_sensor_enabled": True}
+        )
+        kout = rayneo_hid.find_kscreen_output()
+        connector = (kout["connector"] if kout else "") or target.get("connector", "")
+        try:
+            if prop == "brightness":
+                pct = max(0, min(100, int(value)))
+                with rayneo_hid.RayNeoHID(dev_path) as xr:
+                    xr.set_brightness_percent(pct)
+                cached["brightness"] = pct
+                return ""
+            if prop in ("power", "standby"):
+                if not connector:
+                    return "RayNeo KScreen output not found"
+                want_on = bool(value) if prop == "power" else False
+                return rayneo_hid.kscreen_set_power(connector, want_on)
+            if prop == "sbs":
+                enabled = bool(value)
+                with rayneo_hid.RayNeoHID(dev_path) as xr:
+                    xr.set_sbs_mode(enabled)
+                if connector:
+                    time.sleep(0.75)
+                    rayneo_hid.kscreen_set_mode(connector, 3840 if enabled else 1920, 1080, 60)
+                return ""
+            if prop == "refresh_hz":
+                hz = 120 if int(value) >= 100 else 60
+                if kout and kout.get("sbs") and hz == 120:
+                    return "120 Hz is unavailable in 3D SBS mode"
+                with rayneo_hid.RayNeoHID(dev_path) as xr:
+                    xr.set_refresh_rate(hz)
+                if connector:
+                    time.sleep(0.4)
+                    rayneo_hid.kscreen_set_mode(connector, 1920, 1080, hz)
+                return ""
+            if prop == "wear_sensor":
+                enabled = bool(value)
+                with rayneo_hid.RayNeoHID(dev_path) as xr:
+                    xr.set_wear_sensor(enabled)
+                cached["wear_sensor_enabled"] = enabled
+                return ""
+            return f"Unsupported property '{prop}' for RayNeo HID"
+        except Exception as e:
+            return str(e)
+
     if backend == "kde_screenbrightness":
         if prop == "brightness":
             return _set_kde_brightness(target["kde_name"], value)
@@ -927,7 +1068,9 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
             if target.get("tv_type") == "lg_webos":
                 tv = tv_control.LGWebOSTV(target["tv_ip"], target["name"])
                 if prop == "brightness":
-                    tv.set_brightness(value)
+                    clamped_b = max(0, min(100, int(value)))
+                    _SMART_TV_BRI_CACHE[monitor_id] = clamped_b
+                    tv.set_brightness(clamped_b)
                     return ""
                 if prop == "power":
                     if value:
@@ -961,7 +1104,7 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Unified generic monitor controller (ddcutil / USB-DDC / KDE).")
+    parser = argparse.ArgumentParser(description="Unified generic monitor controller (ddcutil / USB-DDC / RayNeo / KDE).")
     parser.add_argument("--include-internal", action="store_true", help="Include laptop internal eDP panel")
     sub = parser.add_subparsers(dest="action", required=True)
 
@@ -969,10 +1112,23 @@ def main() -> int:
     sub.add_parser("json", help="Dump discovered monitors and live state as JSON")
 
     p_set = sub.add_parser("set", help="Set a monitor property")
-    p_set.add_argument("monitor_id", help="Monitor ID from `list` (e.g. lg_usb:..., ddcutil:4, kde:display1)")
+    p_set.add_argument("monitor_id", help="Monitor ID from `list` (e.g. lg_usb:..., rayneo_usb:..., ddcutil:4, kde:display1)")
     p_set.add_argument(
         "property",
-        choices=["brightness", "contrast", "volume", "mute", "input", "color_preset", "standby", "kvm_toggle"],
+        choices=[
+            "brightness",
+            "contrast",
+            "volume",
+            "mute",
+            "input",
+            "color_preset",
+            "power",
+            "standby",
+            "kvm_toggle",
+            "sbs",
+            "refresh_hz",
+            "wear_sensor",
+        ],
     )
     p_set.add_argument("value", nargs="?", type=lambda x: int(x, 0), default=0)
 
@@ -1001,6 +1157,10 @@ def main() -> int:
                 parts.append(f"input=0x{m.get('input', 0):02X}")
             if m.get("hours", -1) >= 0:
                 parts.append(f"hours={m['hours']}")
+            if m.get("supports_rayneo"):
+                parts.append(f"mode={'3D-SBS' if m.get('sbs_enabled') else '2D'}")
+                parts.append(f"refresh={m.get('refresh_hz', 60)}Hz")
+                parts.append(f"wear_sleep={'on' if m.get('wear_sensor_enabled', True) else 'off'}")
             print("    " + ", ".join(parts))
         return 0
 

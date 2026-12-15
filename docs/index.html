@@ -73,7 +73,7 @@
     <main class="page-wrap">
       <header class="hero">
         <h1>LuxPane &mdash; Interactive Widget Demo</h1>
-        <p>Browser-only visual simulation of the single-pane Linux &amp; Windows lighting and display brightness control widget (supports KDE Plasma 6, GNOME Shell 45&ndash;48+, Arch / Waybar, XFCE / Cinnamon / COSMIC, Windows 10/11 taskbar flyout, QMK / VIA / Vial &amp; internal laptop keyboards, Philips Hue Zones, WLED, Home Assistant, HyperHDR / Hyperion, and LG webOS / Samsung Smart TVs). <strong>No data is kept server-side &mdash; everything runs 100% locally on your device.</strong></p>
+        <p>Browser-only visual simulation of the single-pane Linux &amp; Windows lighting and display brightness control widget (collapsible sections, Master "All Displays" slider, per-display power toggles, zero-poll push sync across multi-monitor panels, sidebar-navigated Settings with live status pills, RayNeo Air 3s XR controls, QMK/VIA/Vial &amp; laptop keyboards, Philips Hue Zones, WLED, Home Assistant, HyperHDR, Vobot Mini Dock, and LG/Samsung Smart TVs). <strong>No data is kept server-side &mdash; everything runs 100% locally on your device.</strong></p>
         <nav class="hero-links">
           <a href="https://github.com/cmorche/luxpane">GitHub Repository</a>
           <a href="https://github.com/cmorche/luxpane/releases/latest">Download Windows Installer (.exe)</a>
@@ -92,9 +92,10 @@
             <button type="button" class="rgb-scene-btn" data-scene="focus">Focus</button>
           </div>
           <div class="rgb-row">
-            <div class="rgb-title-group"><span class="rgb-dot"></span><span>Hexagon RGB</span></div>
+            <div class="rgb-title-group rgb-title-clickable" data-collapse="rgb"><button id="demo-rgb-toggle" type="button" class="rgb-collapse-btn" aria-label="Toggle Hexagon RGB section">&#9662;</button><span class="rgb-dot"></span><span>Hexagon RGB</span></div>
             <label class="rgb-switch"><input id="demo-power" type="checkbox" checked> On</label>
           </div>
+          <div id="demo-rgb-body">
           <div class="rgb-row">
             <span id="demo-hex" class="rgb-mono">#00A5C7</span>
             <span id="demo-meta" class="rgb-muted">Hue 190 deg | 78%</span>
@@ -137,11 +138,12 @@
           <div class="rgb-row">
             <label class="rgb-switch"><input id="demo-ambient" type="checkbox"> Ambient Mode (Screen)</label>
           </div>
+          </div>
 
           <div class="rgb-sep"></div>
 
           <div class="rgb-row">
-            <div class="rgb-title-group"><span class="rgb-dot rgb-dot-kbd"></span><span>Keychron K3 Pro</span></div>
+            <div class="rgb-title-group rgb-title-clickable" data-collapse="kbd"><button id="demo-kbd-toggle" type="button" class="rgb-collapse-btn" aria-label="Toggle Keyboard section">&#9662;</button><span class="rgb-dot rgb-dot-kbd"></span><span>Keychron K3 Pro</span></div>
             <label class="rgb-switch"><input id="demo-kbd-power" type="checkbox" checked> On</label>
           </div>
 
@@ -172,9 +174,10 @@
           <div class="rgb-sep"></div>
 
           <div class="rgb-row">
-            <div class="rgb-title-group"><span>Vobot Mini Dock / WLED / Hue / HA</span></div>
+            <div class="rgb-title-group rgb-title-clickable" data-collapse="acc"><button id="demo-acc-toggle" type="button" class="rgb-collapse-btn" aria-label="Toggle Accessories section">&#9662;</button><span id="demo-acc-dot" class="rgb-status-dot"></span><span>Accessories (Vobot / WLED / Hue)</span></div>
             <label class="rgb-switch"><input id="demo-wled-power" type="checkbox" checked> On</label>
           </div>
+          <div id="demo-acc-body">
           <div class="rgb-row">
             <label class="rgb-switch"><input id="demo-wled-sync" type="checkbox" checked> Sync</label>
             <label id="demo-wled-fade-wrap" class="rgb-switch rgb-hidden"><input id="demo-wled-fade" type="checkbox"> Fade</label>
@@ -185,20 +188,29 @@
             <div class="rgb-rainbow-bar"></div>
             <input id="demo-wled-hue" type="range" min="0" max="359" value="35" aria-label="Accessory Color">
           </div>
+          </div>
 
           <div class="rgb-sep"></div>
 
           <div class="rgb-row">
-            <span class="rgb-title-group">LG Electronics LG ULTRAGEAR+</span>
-            <span id="demo-scr-lg-val" class="rgb-muted">52%</span>
+            <span class="rgb-title-group">All Displays (2)</span>
+            <span id="demo-scr-all-val" class="rgb-muted">43%</span>
+          </div>
+          <input id="demo-scr-all" type="range" min="0" max="100" value="43" aria-label="All Displays Master Brightness">
+
+          <div class="rgb-sep"></div>
+
+          <div class="rgb-row">
+            <span class="rgb-title-group">LG ULTRAGEAR+</span>
+            <span class="rgb-disp-right"><span id="demo-scr-lg-val" class="rgb-muted">52%</span><button id="demo-scr-lg-pwr" type="button" class="rgb-pwr-btn" title="Toggle display standby">&#x23FB;</button></span>
           </div>
           <input id="demo-scr-lg" type="range" min="0" max="100" value="52" aria-label="LG Screen Brightness">
 
           <div class="rgb-sep"></div>
 
           <div class="rgb-row">
-            <span class="rgb-title-group">GIGA-BYTE TECHNOLOGY CO., LTD. M27QA</span>
-            <span id="demo-scr-gb-val" class="rgb-muted">34%</span>
+            <span class="rgb-title-group">Gigabyte M27QA</span>
+            <span class="rgb-disp-right"><span id="demo-scr-gb-val" class="rgb-muted">34%</span><button id="demo-scr-gb-pwr" type="button" class="rgb-pwr-btn" title="Toggle display standby">&#x23FB;</button></span>
           </div>
           <input id="demo-scr-gb" type="range" min="0" max="100" value="34" aria-label="Gigabyte Screen Brightness">
 

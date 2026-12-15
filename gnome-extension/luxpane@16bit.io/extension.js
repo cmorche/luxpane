@@ -152,6 +152,33 @@ class LGRGBIndicator extends PanelMenu.Button {
 
         this._refreshState();
         this._refreshMonitors(false);
+
+        this._stateSubId = Gio.DBus.session.signal_subscribe(
+            BUS_NAME,
+            IFACE_NAME,
+            'StateChanged',
+            OBJ_PATH,
+            null,
+            Gio.DBusSignalFlags.NONE,
+            () => {
+                if (!this._hsvInFlight && !this._kbdHsvInFlight) {
+                    this._refreshState();
+                }
+            }
+        );
+        this._monSubId = Gio.DBus.session.signal_subscribe(
+            BUS_NAME,
+            IFACE_NAME,
+            'MonitorsChanged',
+            OBJ_PATH,
+            null,
+            Gio.DBusSignalFlags.NONE,
+            () => {
+                if (!this._scrollInFlight) {
+                    this._refreshMonitors(false);
+                }
+            }
+        );
     }
 
     _queueMonitorScroll(stepPct) {
@@ -409,6 +436,8 @@ class LGRGBIndicator extends PanelMenu.Button {
         // 8. Dynamic Active Display Brightness container
         this._dispSection = new PopupMenu.PopupMenuSection();
         this.menu.addMenuItem(this._dispSection);
+        this._monRows = new Map();
+        this._monEditTs = new Map();
 
         // 8b. Settings GUI launcher
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -573,23 +602,54 @@ class LGRGBIndicator extends PanelMenu.Button {
     }
 
     _rebuildMonitorsSection(monitors) {
+        if (!Array.isArray(monitors) || monitors.length === 0) {
+            this._dispSection.removeAll();
+            this._monRows.clear();
+            return;
+        }
+        const ids = monitors.map(m => String(m.id || ''));
+        const curIds = Array.from(this._monRows.keys());
+        const same = ids.length === curIds.length && ids.every((id, i) => id === curIds[i]);
+        const now = Date.now();
+        if (same) {
+            this._syncingUi = true;
+            for (const mon of monitors) {
+                const mid = String(mon.id || '');
+                const entry = this._monRows.get(mid);
+                if (!entry) continue;
+                const recent = this._monEditTs.has(mid) && (now - this._monEditTs.get(mid)) < 1200;
+                if (!recent) {
+                    const pct = (mon.brightness !== undefined && mon.brightness >= 0) ? mon.brightness : 50;
+                    entry.row.slider.value = pct / 100.0;
+                    entry.row.valLabel.text = `${pct}%`;
+                    const monOn = mon.power !== undefined ? Boolean(mon.power) : true;
+                    entry.setMonOn(monOn);
+                }
+            }
+            this._syncingUi = false;
+            return;
+        }
+
         this._dispSection.removeAll();
-        if (!Array.isArray(monitors) || monitors.length === 0) return;
+        this._monRows.clear();
 
         for (const mon of monitors) {
             this._dispSection.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
             const initPct = (mon.brightness !== undefined && mon.brightness >= 0) ? mon.brightness : 50;
+            const mid = String(mon.id || '');
             let debounceId = 0;
             const row = this._buildSliderRow(mon.name || 'Display', initPct / 100.0, (val, label) => {
                 const pct = Math.round(val * 100);
+                this._monEditTs.set(mid, Date.now());
                 label.text = `${pct}%`;
                 if (debounceId) {
                     GLib.source_remove(debounceId);
                     this._timers.delete(debounceId);
                 }
-                debounceId = this._addTimeout(90, () => {
+                debounceId = this._addTimeout(75, () => {
                     debounceId = 0;
-                    this._dbusCall('SetMonitorProperty', '(ssi)', [mon.id, 'brightness', pct], err => {
+                    this._monEditTs.set(mid, Date.now());
+                    this._dbusCall('SetMonitorProperty', '(ssi)', [mid, 'brightness', pct], err => {
                         if (err) this._setError(err);
                     });
                     return GLib.SOURCE_REMOVE;
@@ -605,15 +665,20 @@ class LGRGBIndicator extends PanelMenu.Button {
                 can_focus: true,
                 opacity: monOn ? 255 : 120,
             });
-            pwrBtn.connect('clicked', () => {
-                monOn = !monOn;
+            const setMonOn = state => {
+                monOn = Boolean(state);
                 pwrBtn.opacity = monOn ? 255 : 120;
-                this._dbusCall('SetMonitorProperty', '(ssi)', [mon.id, 'power', monOn ? 1 : 0], err => {
+            };
+            pwrBtn.connect('clicked', () => {
+                setMonOn(!monOn);
+                this._monEditTs.set(mid, Date.now());
+                this._dbusCall('SetMonitorProperty', '(ssi)', [mid, 'power', monOn ? 1 : 0], err => {
                     if (err) this._setError(err);
                 });
             });
             row.valLabel.get_parent().add_child(pwrBtn);
             this._dispSection.addMenuItem(row.item);
+            this._monRows.set(mid, {row, setMonOn});
         }
     }
 
@@ -692,6 +757,14 @@ class LGRGBIndicator extends PanelMenu.Button {
     }
 
     destroy() {
+        if (this._stateSubId) {
+            Gio.DBus.session.signal_unsubscribe(this._stateSubId);
+            this._stateSubId = 0;
+        }
+        if (this._monSubId) {
+            Gio.DBus.session.signal_unsubscribe(this._monSubId);
+            this._monSubId = 0;
+        }
         for (const id of this._timers) {
             GLib.source_remove(id);
         }

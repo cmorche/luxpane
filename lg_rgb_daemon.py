@@ -13,7 +13,8 @@ Key capabilities:
 - Automatic suspend/resume recovery via systemd-logind `PrepareForSleep` on the system bus
   (re-initializes QMK RGB Matrix after s2idle USB resets so keyboard backlighting recovers
   without physically toggling the keyboard power switch).
-- Asynchronous monitor brightness polling on a background worker thread.
+- Asynchronous monitor brightness polling and RayNeo XR display controls (native hardware
+  brightness, 3D SBS, 60/120 Hz refresh, wear auto-sleep, and KScreen DP power).
 """
 
 from __future__ import annotations
@@ -176,11 +177,19 @@ class LGRGBService(dbus.service.Object):
             fps=self.ambient_fps,
         )
 
+        # Event push state for D-Bus StateChanged / MonitorsChanged signals & /events long-poll
+        self._event_cond = threading.Condition()
+        self._state_seq = 1
+        self._monitors_seq = 1
+        self._notify_source_id: int | None = None
+        self._pending_notify_kind = ""
+
         # Cached multi-monitor brightness state populated asynchronously
         self._monitors_lock = threading.Lock()
         self._monitors_cache: list[dict] = []
         self._monitors_refreshing = False
         self._pending_bri_targets: dict[str, int] = {}
+        self._last_mon_write_ts: dict[str, float] = {}
         self._bri_flush_event = threading.Event()
         self._session_bus = bus_name.get_bus()
         self._bri_flush_thread = threading.Thread(target=self._bri_flush_loop, daemon=True)
@@ -247,6 +256,7 @@ class LGRGBService(dbus.service.Object):
             "SetMonitorProperty",
             "AdjustMonitorsBrightness",
             "AdjustAllMonitorsBrightness",
+            "SetAllMonitorsBrightness",
         }
         token = secrets.token_hex(24)
         service = self
@@ -254,6 +264,67 @@ class LGRGBService(dbus.service.Object):
         class RpcHandler(http.server.BaseHTTPRequestHandler):
             def log_message(self, _fmt: str, *_args: object) -> None:
                 return
+
+            def do_GET(self) -> None:
+                if not self.path.startswith("/events") or self.headers.get("X-LuxPane-Token") != token:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                try:
+                    since_seq = 0
+                    since_mon = 0
+                    if "?" in self.path:
+                        qs = self.path.split("?", 1)[1]
+                        for pair in qs.split("&"):
+                            if "=" not in pair:
+                                continue
+                            k, v = pair.split("=", 1)
+                            if k == "since" and v.isdigit():
+                                since_seq = int(v)
+                            elif k == "mon" and v.isdigit():
+                                since_mon = int(v)
+
+                    with service._event_cond:
+                        changed = (service._state_seq > since_seq) or (service._monitors_seq > since_mon)
+                        if not changed:
+                            service._event_cond.wait(timeout=25.0)
+                        cur_seq = service._state_seq
+                        cur_mon = service._monitors_seq
+                        state_dirty = cur_seq > since_seq
+                        mon_dirty = cur_mon > since_mon
+
+                    out: dict[str, object] = {"seq": cur_seq, "mon_seq": cur_mon, "changed": bool(state_dirty or mon_dirty)}
+                    if state_dirty or mon_dirty:
+                        done = threading.Event()
+
+                        def fetch_snap() -> bool:
+                            try:
+                                if state_dirty:
+                                    out["state"] = service.GetStateJson()
+                                if mon_dirty:
+                                    with service._monitors_lock:
+                                        out["monitors"] = json.dumps(service._monitors_cache)
+                            except Exception:
+                                pass
+                            finally:
+                                done.set()
+                            return False
+
+                        GLib.idle_add(fetch_snap)
+                        done.wait(timeout=2.0)
+
+                    body = json.dumps(out).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception:
+                    try:
+                        self.send_response(500)
+                        self.end_headers()
+                    except Exception:
+                        pass
 
             def do_POST(self) -> None:
                 if self.path != "/rpc" or self.headers.get("X-LuxPane-Token") != token:
@@ -372,8 +443,54 @@ class LGRGBService(dbus.service.Object):
         except Exception:
             pass
 
+    @dbus.service.signal(IFACE_NAME, signature="t")
+    def StateChanged(self, seq: int) -> None:
+        pass
+
+    @dbus.service.signal(IFACE_NAME, signature="")
+    def MonitorsChanged(self) -> None:
+        pass
+
+    def _broadcast_change(self, state: bool = False, monitors: bool = False) -> None:
+        """Coalesce rapid mutations (~40 ms) and push StateChanged/MonitorsChanged to all UIs."""
+        if state:
+            if self._pending_notify_kind == "monitors":
+                self._pending_notify_kind = "both"
+            elif self._pending_notify_kind != "both":
+                self._pending_notify_kind = "state"
+        if monitors:
+            if self._pending_notify_kind == "state":
+                self._pending_notify_kind = "both"
+            elif self._pending_notify_kind != "both":
+                self._pending_notify_kind = "monitors"
+        if self._notify_source_id is None and self._pending_notify_kind:
+            self._notify_source_id = GLib.timeout_add(40, self._flush_broadcast_change)
+
+    def _flush_broadcast_change(self) -> bool:
+        self._notify_source_id = None
+        kind = self._pending_notify_kind
+        self._pending_notify_kind = ""
+        emit_state = kind in ("state", "both")
+        emit_mon = kind in ("monitors", "both")
+        with self._event_cond:
+            if emit_state:
+                self._state_seq += 1
+            if emit_mon:
+                self._monitors_seq += 1
+            seq = self._state_seq
+            self._event_cond.notify_all()
+        try:
+            if emit_state:
+                self.StateChanged(dbus.UInt64(seq))
+            if emit_mon:
+                self.MonitorsChanged()
+        except Exception:
+            pass
+        return False
+
     def _schedule_save_state(self) -> None:
         """Coalesce rapid slider updates into a single disk write after 500 ms of inactivity."""
+        self._broadcast_change(state=True)
         if self._save_source_id is not None:
             GLib.source_remove(self._save_source_id)
         self._save_source_id = GLib.timeout_add(500, self._flush_save_state)
@@ -563,12 +680,19 @@ class LGRGBService(dbus.service.Object):
             pass
 
     def _on_kde_brightness_changed(self, display_name: str, _val: int, _src: str = "", _ctx: str = "") -> None:
-        # If KDE reports a display not yet in our cache (e.g., late-enumerated MST monitor), refresh immediately.
+        # Refresh if KDE reports a new display or an external brightness change (not our own echo).
         dname = str(display_name)
+        now = time.monotonic()
         with self._monitors_lock:
-            known = any(m.get("kde_name") == dname or m.get("id") == f"kde:{dname}" for m in self._monitors_cache)
-        if not known:
-            self._trigger_monitors_refresh()
+            matched = next(
+                (m for m in self._monitors_cache if m.get("kde_name") == dname or m.get("id") == f"kde:{dname}"),
+                None,
+            )
+            recently_written = bool(matched and (now - self._last_mon_write_ts.get(str(matched.get("id", "")), 0.0)) < 1.5)
+        if matched is None:
+            self._trigger_monitors_refresh(invalidate=True)
+        elif not recently_written:
+            self._trigger_monitors_refresh(invalidate=False)
 
     def _on_upower_props_changed(self, _iface: str, changed: dict, _invalidated: list) -> None:
         if "LidIsClosed" in changed:
@@ -1067,7 +1191,7 @@ class LGRGBService(dbus.service.Object):
         )
 
     # ------------------------------------------------------------------
-    # D-Bus Methods: Unified Display Brightness (async-cached)
+    # D-Bus Methods: Unified Display Brightness & RayNeo XR Controls
     # ------------------------------------------------------------------
 
     def _trigger_monitors_refresh(self, invalidate: bool = False) -> None:
@@ -1081,8 +1205,20 @@ class LGRGBService(dbus.service.Object):
         def worker() -> None:
             try:
                 fresh = monitor_control.get_all_monitors_state(include_internal=False, brightness_only=True, force_refresh=invalidate)
+                now = time.monotonic()
                 with self._monitors_lock:
+                    prev_by_id = {str(m.get("id", "")): m for m in self._monitors_cache}
+                    for m in fresh:
+                        mid = str(m.get("id", ""))
+                        if mid in self._pending_bri_targets:
+                            m["brightness"] = self._pending_bri_targets[mid]
+                        elif (now - self._last_mon_write_ts.get(mid, 0.0)) < 1.8 and mid in prev_by_id:
+                            if int(prev_by_id[mid].get("brightness", -1)) >= 0:
+                                m["brightness"] = prev_by_id[mid]["brightness"]
+                            if "power" in prev_by_id[mid]:
+                                m["power"] = prev_by_id[mid]["power"]
                     self._monitors_cache = fresh
+                GLib.idle_add(self._emit_monitors_changed_idle)
             finally:
                 with self._monitors_lock:
                     self._monitors_refreshing = False
@@ -1108,27 +1244,48 @@ class LGRGBService(dbus.service.Object):
         mid = str(monitor_id)
         pname = str(prop)
         ival = int(val)
+        now = time.monotonic()
 
         with self._monitors_lock:
+            self._last_mon_write_ts[mid] = now
             for m in self._monitors_cache:
                 if m.get("id") == mid:
                     if pname == "brightness":
-                        m["brightness"] = ival
+                        m["brightness"] = max(0, min(100, ival))
                     elif pname == "power":
                         m["power"] = bool(ival)
+                    elif pname == "sbs":
+                        m["sbs_enabled"] = bool(ival)
+                        if bool(ival):
+                            m["refresh_hz"] = 60
+                    elif pname == "refresh_hz":
+                        if not m.get("sbs_enabled"):
+                            m["refresh_hz"] = ival
+                    elif pname == "wear_sensor":
+                        m["wear_sensor_enabled"] = bool(ival)
 
         if pname == "brightness":
+            clamped = max(0, min(100, ival))
             self._schedule_manual_override = True
-        if pname == "power":
-            threading.Thread(target=monitor_control.set_monitor_property, args=(mid, "power", ival), daemon=True).start()
+            with self._monitors_lock:
+                self._pending_bri_targets[mid] = clamped
+            self._bri_flush_event.set()
             return ""
 
-        err = monitor_control.set_monitor_property(mid, pname, ival)
-        self._sync_telemetry_and_ha()
-        return err
+        # Non-blocking async dispatch for power, SBS, refresh_hz, wear_sensor, etc.
+        # Prevents slow DDC/network/KScreen calls from freezing the GLib main loop.
+        def _run_async() -> None:
+            monitor_control.set_monitor_property(mid, pname, ival)
+            if pname in ("sbs", "refresh_hz"):
+                time.sleep(0.5)
+                self._trigger_monitors_refresh()
+            GLib.idle_add(self._emit_monitors_changed_idle)
+
+        threading.Thread(target=_run_async, daemon=True).start()
+        return ""
 
     def _bri_flush_loop(self) -> None:
-        """Coalesces rapid trackpad/wheel brightness deltas into latest-value parallel writes."""
+        """Coalesces rapid slider and trackpad/wheel brightness updates into latest-value parallel writes."""
         while True:
             self._bri_flush_event.wait()
             time.sleep(0.025)
@@ -1136,33 +1293,26 @@ class LGRGBService(dbus.service.Object):
             with self._monitors_lock:
                 targets = dict(self._pending_bri_targets)
                 self._pending_bri_targets.clear()
+                backends = {str(m.get("id", "")): str(m.get("backend", "")) for m in self._monitors_cache}
             if not targets:
                 continue
-            if len(targets) == 1:
-                mid, val = next(iter(targets.items()))
-                try:
-                    monitor_control.set_monitor_property(mid, "brightness", val)
-                except Exception:
-                    pass
-            else:
-                workers = []
-                for mid, val in targets.items():
-                    t = threading.Thread(
-                        target=monitor_control.set_monitor_property,
-                        args=(mid, "brightness", val),
-                        daemon=True,
-                    )
-                    t.start()
-                    workers.append(t)
-                for t in workers:
-                    t.join(timeout=2.0)
+            local_workers: list[threading.Thread] = []
+            for mid, val in targets.items():
+                is_net_tv = backends.get(mid) == "smart_tv" or mid.startswith("tv_") or mid.startswith("tv:")
+                t = threading.Thread(
+                    target=monitor_control.set_monitor_property,
+                    args=(mid, "brightness", val),
+                    daemon=True,
+                )
+                t.start()
+                if not is_net_tv:
+                    local_workers.append(t)
+            for t in local_workers:
+                t.join(timeout=1.2)
             GLib.idle_add(self._emit_monitors_changed_idle)
 
     def _emit_monitors_changed_idle(self) -> bool:
-        try:
-            self.MonitorsChanged()
-        except Exception:
-            pass
+        self._broadcast_change(monitors=True)
         self._sync_telemetry_and_ha()
         return False
 
@@ -1247,12 +1397,16 @@ class LGRGBService(dbus.service.Object):
         updated: list[dict] = []
         vals: list[int] = []
         parts: list[str] = []
+        now = time.monotonic()
         for m in self._monitors_cache:
             cur = int(m.get("brightness", -1))
             if cur < 0:
                 continue
             mid = str(m.get("id", ""))
             name = str(m.get("name", "Display"))
+            # Skip offline/unreachable Smart TVs during tray scroll so they don't pollute OSD or stall writes
+            if m.get("backend") == "smart_tv" and (m.get("reachable") is False or m.get("power") is False):
+                continue
             if only_monitor_id and mid != only_monitor_id:
                 updated.append({"id": mid, "name": name, "brightness": cur, "power": bool(m.get("power", True))})
                 continue
@@ -1263,6 +1417,7 @@ class LGRGBService(dbus.service.Object):
             m["brightness"] = new_b
             if mid:
                 self._pending_bri_targets[mid] = new_b
+                self._last_mon_write_ts[mid] = now
             vals.append(new_b)
             parts.append(f"{name}: {new_b}%")
             updated.append({"id": mid, "name": name, "brightness": new_b, "power": bool(m.get("power", True))})

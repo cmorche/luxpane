@@ -15,11 +15,13 @@ Features:
 from __future__ import annotations
 
 import ctypes
+import glob
 import json
 import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -119,12 +121,48 @@ def merge_auto_profiles_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+def _wayland_subprocess_env() -> dict[str, str] | None:
+    """Resolve active Wayland socket in XDG_RUNTIME_DIR so kscreen-doctor never aborts."""
+    xdg = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    disp = os.environ.get("WAYLAND_DISPLAY", "").strip()
+    sock_name = ""
+    if disp:
+        cand = disp if disp.startswith("/") else os.path.join(xdg, disp)
+        try:
+            if stat.S_ISSOCK(os.stat(cand).st_mode):
+                sock_name = disp
+        except OSError:
+            pass
+    if not sock_name and os.path.isdir(xdg):
+        for path in sorted(glob.glob(os.path.join(xdg, "wayland-*"))):
+            if path.endswith(".lock"):
+                continue
+            try:
+                if stat.S_ISSOCK(os.stat(path).st_mode):
+                    sock_name = os.path.basename(path)
+                    break
+            except OSError:
+                continue
+    if sock_name:
+        env = dict(os.environ)
+        env["XDG_RUNTIME_DIR"] = xdg
+        env["WAYLAND_DISPLAY"] = sock_name
+        env.setdefault("QT_QPA_PLATFORM", "wayland")
+        return env
+    if os.environ.get("DISPLAY"):
+        return dict(os.environ)
+    return None
+
+
 def detect_hdr_active() -> bool:
     """Return True if any active connected display currently has HDR enabled."""
     if os.name == "nt":
         return _detect_windows_hdr()
 
     if shutil.which("kscreen-doctor"):
+        env = _wayland_subprocess_env()
+        if env is None:
+            return False
         try:
             proc = subprocess.run(
                 ["kscreen-doctor", "-j"],
@@ -132,6 +170,7 @@ def detect_hdr_active() -> bool:
                 text=True,
                 timeout=2.5,
                 check=False,
+                env=env,
             )
             if proc.returncode == 0 and proc.stdout:
                 data = json.loads(proc.stdout)

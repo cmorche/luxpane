@@ -202,12 +202,23 @@ class WaylandExtIdleClient:
         self._thread: threading.Thread | None = None
 
     def start(self) -> bool:
-        xdg = os.environ.get("XDG_RUNTIME_DIR", "")
-        disp = os.environ.get("WAYLAND_DISPLAY", "")
-        if os.name == "nt" or not xdg or not disp:
+        if os.name == "nt":
             return False
-        sock_path = Path(xdg) / disp
-        if not sock_path.exists():
+        xdg = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        disp = os.environ.get("WAYLAND_DISPLAY", "").strip()
+        sock_path: Path | None = None
+        if disp:
+            cand = Path(disp) if disp.startswith("/") else (Path(xdg) / disp)
+            if cand.is_socket():
+                sock_path = cand
+        if sock_path is None and os.path.isdir(xdg):
+            for cand in sorted(Path(xdg).glob("wayland-*")):
+                if cand.name.endswith(".lock"):
+                    continue
+                if cand.is_socket():
+                    sock_path = cand
+                    break
+        if sock_path is None:
             return False
 
         try:

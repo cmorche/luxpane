@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -138,12 +139,17 @@ def mqtt_publish_once(
         sock.sendall(disconnect_pkt)
 
 
+def _unescape_avahi_name(raw: str) -> str:
+    """Decode Avahi `-p` decimal escapes such as `Home\\032Assistant` -> `Home Assistant`."""
+    return re.sub(r"\\(\d{3})", lambda m: chr(int(m.group(1))) if 32 <= int(m.group(1)) <= 126 else m.group(0), str(raw or ""))
+
+
 class AccessoryTarget:
     """Base class for a network-connected RGB light accessory."""
 
     def __init__(self, cfg: dict[str, Any]):
         self.id = str(cfg.get("id") or "accessory")
-        self.name = str(cfg.get("name") or self.id)
+        self.name = _unescape_avahi_name(str(cfg.get("name") or self.id))
         self.type = str(cfg.get("type") or "unknown")
         self.enabled = bool(cfg.get("enabled", True))
         self.sync = bool(cfg.get("sync", True))
@@ -496,7 +502,7 @@ def discover_lan_devices() -> list[dict[str, Any]]:
                 parts = line.split(";")
                 if len(parts) < 9:
                     continue
-                svc_name = parts[3]
+                svc_name = _unescape_avahi_name(parts[3])
                 svc_type = parts[4]
                 addr = parts[7]
                 port_str = parts[8]
