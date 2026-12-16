@@ -584,6 +584,52 @@ class LuxPaneConfigWindow(QWidget):
         self._oled_tv_sync = QCheckBox("Auto Wake (WoL + SSAP) && Sleep paired Smart TVs with PC Sleep / Lock")
         of.addRow("", self._oled_tv_sync)
         layout.addWidget(grp_oled)
+
+        # ---- 7b. XR Glasses Face-Removal Automation ----
+        grp_xr_wear = QGroupBox("XR Glasses Face-Removal Automation")
+        xwf = QFormLayout(grp_xr_wear)
+        self._xr_wear_en = QCheckBox("Enable XR proximity wear-off detection")
+        xwf.addRow("", self._xr_wear_en)
+        self._xr_wear_pause = QCheckBox("Pause media ONLY if playing full-screen on the XR glasses display")
+        xwf.addRow("", self._xr_wear_pause)
+        self._xr_wear_audio = QCheckBox("Restore previous default audio device if glasses were active default")
+        xwf.addRow("", self._xr_wear_audio)
+        resume_row = QHBoxLayout()
+        self._xr_resume_en = QCheckBox("Resume media I paused when glasses are put back on, after")
+        self._xr_resume_s = QDoubleSpinBox()
+        self._xr_resume_s.setRange(0.0, 60.0)
+        self._xr_resume_s.setSingleStep(0.5)
+        self._xr_resume_s.setSuffix(" s")
+        resume_row.addWidget(self._xr_resume_en)
+        resume_row.addWidget(self._xr_resume_s)
+        resume_row.addStretch(1)
+        xwf.addRow("", resume_row)
+        pause_row = QHBoxLayout()
+        pause_row.addWidget(QLabel("Wait before pausing media:"))
+        self._xr_pause_s = QDoubleSpinBox()
+        self._xr_pause_s.setRange(0.0, 60.0)
+        self._xr_pause_s.setSingleStep(0.5)
+        self._xr_pause_s.setSuffix(" s")
+        pause_row.addWidget(self._xr_pause_s)
+        pause_row.addStretch(1)
+        xwf.addRow("", pause_row)
+        off_row = QHBoxLayout()
+        self._xr_off_en = QCheckBox("Turn glasses off after being removed for")
+        self._xr_off_min = QDoubleSpinBox()
+        self._xr_off_min.setRange(0.1, 240.0)
+        self._xr_off_min.setSingleStep(0.5)
+        self._xr_off_min.setSuffix(" min")
+        off_row.addWidget(self._xr_off_en)
+        off_row.addWidget(self._xr_off_min)
+        off_row.addStretch(1)
+        xwf.addRow("", off_row)
+        self._xr_on_en = QCheckBox("Turn glasses back on when worn again")
+        xwf.addRow("", self._xr_on_en)
+        self._xr_wear_status = QLabel("Waiting for XR glasses...")
+        self._xr_wear_status.setProperty("muted", True)
+        self._xr_wear_status.setWordWrap(True)
+        xwf.addRow("Status:", self._xr_wear_status)
+        layout.addWidget(grp_xr_wear)
         lay_auto.addStretch(1)
 
         # ---- 8. Home Assistant Bi-Directional MQTT Discovery ----
@@ -802,6 +848,25 @@ class LuxPaneConfigWindow(QWidget):
         self._oled_tv_off.setChecked(bool(oc.get("idle_tv_screen_off", True)))
         self._oled_rgb_off.setChecked(bool(oc.get("idle_rgb_off", True)))
         self._oled_tv_sync.setChecked(bool(oc.get("tv_power_sync", False)))
+
+        xw = cfg.get("xr_wear") or {}
+        self._xr_wear_en.setChecked(bool(xw.get("enabled", True)))
+        self._xr_wear_pause.setChecked(bool(xw.get("pause_fullscreen_media", True)))
+        self._xr_wear_audio.setChecked(bool(xw.get("restore_previous_audio", True)))
+        self._xr_resume_en.setChecked(bool(xw.get("resume_media_on_wear", True)))
+        self._xr_resume_s.setValue(float(xw.get("resume_delay_s", 3.0)))
+        self._xr_pause_s.setValue(float(xw.get("pause_delay_s", 0.0)))
+        self._xr_off_en.setChecked(bool(xw.get("power_off_when_removed", True)))
+        self._xr_off_min.setValue(float(xw.get("power_off_delay_min", 5.0)))
+        self._xr_on_en.setChecked(bool(xw.get("power_on_when_worn", True)))
+        worn_st = cfg.get("xr_wear_worn")
+        worn_txt = "Worn" if worn_st is True else ("Off-head" if worn_st is False else "Not detected")
+        prev_sink = str(xw.get("previous_audio_sink") or "Auto-detect")
+        last_act = str(cfg.get("xr_wear_last_action") or "")
+        st_parts = [f"State: {worn_txt}", f"Fallback audio: {prev_sink}"]
+        if last_act:
+            st_parts.append(f"Last action: {last_act}")
+        self._xr_wear_status.setText(" | ".join(st_parts))
 
         hb = cfg.get("ha_bridge") or {}
         self._hab_en.setChecked(bool(hb.get("enabled", False)))
@@ -1304,6 +1369,17 @@ class LuxPaneConfigWindow(QWidget):
                 "idle_tv_screen_off": self._oled_tv_off.isChecked(),
                 "idle_rgb_off": self._oled_rgb_off.isChecked(),
                 "tv_power_sync": self._oled_tv_sync.isChecked(),
+            },
+            "xr_wear": {
+                "enabled": self._xr_wear_en.isChecked(),
+                "pause_fullscreen_media": self._xr_wear_pause.isChecked(),
+                "restore_previous_audio": self._xr_wear_audio.isChecked(),
+                "resume_media_on_wear": self._xr_resume_en.isChecked(),
+                "resume_delay_s": float(self._xr_resume_s.value()),
+                "pause_delay_s": float(self._xr_pause_s.value()),
+                "power_off_when_removed": self._xr_off_en.isChecked(),
+                "power_off_delay_min": float(self._xr_off_min.value()),
+                "power_on_when_worn": self._xr_on_en.isChecked(),
             },
             "ha_bridge": {
                 "enabled": self._hab_en.isChecked(),

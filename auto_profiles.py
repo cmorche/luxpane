@@ -430,8 +430,19 @@ class AutoProfileController:
                     kwin_iface.unloadScript(KWIN_PLUGIN_NAME)
             except Exception:
                 pass
-            kwin_iface.loadScript(str(js_path), KWIN_PLUGIN_NAME)
-            kwin_iface.start()
+            sid = session_bus.call_blocking(
+                "org.kde.KWin",
+                "/Scripting",
+                "org.kde.kwin.Scripting",
+                "loadScript",
+                "ss",
+                (str(js_path), KWIN_PLUGIN_NAME),
+            )
+            try:
+                script_obj = session_bus.get_object("org.kde.KWin", f"/Scripting/Script{int(sid)}")
+                dbus.Interface(script_obj, "org.kde.kwin.Script").run()
+            except Exception:
+                kwin_iface.start()
             self._kwin_loaded = True
         except Exception:
             self._kwin_loaded = False

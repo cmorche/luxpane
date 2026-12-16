@@ -48,6 +48,7 @@ import philips_hue
 import qmk_srgb
 import schedule_solar
 import tv_control
+import xr_wear
 
 BUS_NAME = "com.local.LGUltraGearRGB"
 OBJ_PATH = "/com/local/LGUltraGearRGB"
@@ -206,6 +207,15 @@ class LGRGBService(dbus.service.Object):
         self._oled_care = oled_care.OledCareManager(on_idle_changed=self._on_oled_idle_changed)
         self._ha_bridge = ha_mqtt_bridge.HomeAssistantMqttBridge(on_command=self._on_ha_bridge_command_threadsafe)
         self._pc_rgb = openrgb_sdk.OpenRGBHardwareSync()
+        self._fs_query_lock = threading.Lock()
+        self._fs_query_event = threading.Event()
+        self._fs_query_result: list[dict] = []
+        self._xr_wear = xr_wear.XRWearMonitor(
+            on_wear_changed=self._on_xr_wear_changed,
+            on_persist_sink=self._on_xr_persist_sink_threadsafe,
+            get_fullscreen_windows=self._get_live_fullscreen_windows,
+            set_glasses_power=self._set_xr_glasses_power_threadsafe,
+        )
 
         self._load_state()
         self._apply_all_initial()
@@ -213,6 +223,7 @@ class LGRGBService(dbus.service.Object):
         self._oled_care.configure(self._oled_care.config, dispatch_main=GLib.idle_add)
         self._ha_bridge.configure(self._ha_bridge.config)
         self._pc_rgb.configure(self._pc_rgb.config)
+        self._xr_wear.configure(self._xr_wear.config, dispatch_main=GLib.idle_add)
         self._accessories.start_vobot_reverse_listener(self._on_vobot_command_threadsafe)
         self._subscribe_sleep_signals()
         self._subscribe_lock_signals(bus_name.get_bus())
@@ -440,6 +451,8 @@ class LGRGBService(dbus.service.Object):
                 self._ha_bridge.config = ha_mqtt_bridge.merge_ha_bridge_config(data["ha_bridge"])
             if isinstance(data.get("pc_rgb"), dict):
                 self._pc_rgb.config = openrgb_sdk.merge_pc_rgb_config(data["pc_rgb"])
+            if isinstance(data.get("xr_wear"), dict):
+                self._xr_wear.config = xr_wear.merge_xr_wear_config(data["xr_wear"])
         except Exception:
             pass
 
@@ -527,6 +540,7 @@ class LGRGBService(dbus.service.Object):
                 "oled_care": self._oled_care.config,
                 "ha_bridge": self._ha_bridge.config,
                 "pc_rgb": self._pc_rgb.config,
+                "xr_wear": self._xr_wear.config,
             }
             tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             os.replace(tmp_path, STATE_FILE)
@@ -1217,6 +1231,7 @@ class LGRGBService(dbus.service.Object):
                                 m["brightness"] = prev_by_id[mid]["brightness"]
                             if "power" in prev_by_id[mid]:
                                 m["power"] = prev_by_id[mid]["power"]
+                    self._inject_xr_wear_fields(fresh)
                     self._monitors_cache = fresh
                 GLib.idle_add(self._emit_monitors_changed_idle)
             finally:
@@ -1232,11 +1247,13 @@ class LGRGBService(dbus.service.Object):
         if empty:
             fresh = monitor_control.get_all_monitors_state(include_internal=False, brightness_only=True)
             with self._monitors_lock:
+                self._inject_xr_wear_fields(fresh)
                 self._monitors_cache = fresh
         elif force_refresh:
             self._trigger_monitors_refresh()
 
         with self._monitors_lock:
+            self._inject_xr_wear_fields(self._monitors_cache)
             return json.dumps(self._monitors_cache)
 
     @dbus.service.method(IFACE_NAME, in_signature="ssi", out_signature="s")
@@ -1263,10 +1280,20 @@ class LGRGBService(dbus.service.Object):
                             m["refresh_hz"] = ival
                     elif pname == "wear_sensor":
                         m["wear_sensor_enabled"] = bool(ival)
+                    elif pname == "xr_smart_remove":
+                        m["xr_smart_remove"] = bool(ival)
                     elif pname == "volume":
                         m["volume"] = ival
                     elif pname == "audio_mode":
                         m["xr_audio_mode"] = ival
+
+        if pname == "xr_smart_remove":
+            cfg = dict(self._xr_wear.config)
+            cfg["enabled"] = bool(ival)
+            self._xr_wear.configure(cfg, dispatch_main=GLib.idle_add)
+            self._schedule_save_state()
+            self._broadcast_change(monitors=True)
+            return ""
 
         if pname == "brightness":
             clamped = max(0, min(100, ival))
@@ -1685,6 +1712,9 @@ class LGRGBService(dbus.service.Object):
                 "pc_rgb_connected": self._pc_rgb.connected,
                 "pc_rgb_devices": self._pc_rgb.list_devices(),
                 "pc_rgb_error": self._pc_rgb.last_error,
+                "xr_wear": self._xr_wear.config,
+                "xr_wear_worn": self._xr_wear.is_worn,
+                "xr_wear_last_action": self._xr_wear.last_action_summary,
             }
         )
 
@@ -1738,6 +1768,14 @@ class LGRGBService(dbus.service.Object):
                 rgb = self._hsv_to_rgb_tuple(self.hue, self.saturation, self.brightness)
                 self._pc_rgb.sync_rgb(self.power, *rgb)
 
+            if isinstance(cfg.get("xr_wear"), dict):
+                merged_xr = dict(self._xr_wear.config)
+                merged_xr.update(cfg["xr_wear"])
+                self._xr_wear.configure(merged_xr, dispatch_main=GLib.idle_add)
+                with self._monitors_lock:
+                    self._inject_xr_wear_fields(self._monitors_cache)
+                self._broadcast_change(monitors=True)
+
             self._apply_keyboard_state(force=True)
             self._schedule_save_state()
             if self.schedule.get("enabled", False):
@@ -1749,6 +1787,75 @@ class LGRGBService(dbus.service.Object):
     @dbus.service.method(IFACE_NAME, in_signature="ssb", out_signature="")
     def NotifyActiveWindow(self, app_class: str, title: str, is_fullscreen: bool) -> None:
         self._auto_profiles.update_window(str(app_class), str(title), bool(is_fullscreen))
+
+    @dbus.service.method(IFACE_NAME, in_signature="b", out_signature="")
+    def NotifyXRWearState(self, worn: bool) -> None:
+        """Accept wear state updates pushed by standalone rayneo_companion.py."""
+        self._xr_wear.handle_external_wear_state(bool(worn))
+
+    @dbus.service.method(IFACE_NAME, in_signature="s", out_signature="")
+    def ReportFullscreenWindows(self, windows_json: str) -> None:
+        """Callback invoked by one-shot KWin 6 script with current fullscreen window list."""
+        try:
+            parsed = json.loads(str(windows_json))
+            if isinstance(parsed, list):
+                self._fs_query_result = parsed
+        except Exception:
+            self._fs_query_result = []
+        self._fs_query_event.set()
+
+    @dbus.service.method(IFACE_NAME, in_signature="", out_signature="s")
+    def GetFullscreenWindowsJson(self) -> str:
+        """Return live fullscreen windows (with Wayland output names & PIDs) as JSON."""
+        return json.dumps(self._get_live_fullscreen_windows(pump_glib=True))
+
+    def _inject_xr_wear_fields(self, mon_list: list[dict]) -> None:
+        worn_val = -1 if self._xr_wear.is_worn is None else (1 if self._xr_wear.is_worn else 0)
+        smart_en = bool(self._xr_wear.config.get("enabled", True))
+        for m in mon_list:
+            if m.get("supports_xr") or m.get("supports_rayneo"):
+                m["xr_worn"] = worn_val
+                m["xr_smart_remove"] = smart_en
+
+    def _on_xr_wear_changed(self, _worn: bool) -> bool:
+        with self._monitors_lock:
+            self._inject_xr_wear_fields(self._monitors_cache)
+        self._broadcast_change(monitors=True)
+        return False
+
+    def _set_xr_glasses_power_threadsafe(self, on: bool) -> None:
+        def _do() -> bool:
+            with self._monitors_lock:
+                ids = [str(m.get("id", "")) for m in self._monitors_cache if m.get("supports_xr") or m.get("supports_rayneo")]
+            for mid in ids:
+                self.SetMonitorProperty(mid, "power", 1 if on else 0)
+            return False
+
+        GLib.idle_add(_do)
+
+    def _on_xr_persist_sink_threadsafe(self, _sink_name: str) -> None:
+        GLib.idle_add(self._schedule_save_state_idle)
+
+    def _schedule_save_state_idle(self) -> bool:
+        self._schedule_save_state()
+        return False
+
+    def _get_live_fullscreen_windows(self, pump_glib: bool = False) -> list[dict]:
+        with self._fs_query_lock:
+            self._fs_query_event.clear()
+            self._fs_query_result = []
+            if xr_wear.trigger_kwin_fullscreen_probe(self._session_bus):
+                deadline = time.monotonic() + 0.45
+                if pump_glib:
+                    ctx = GLib.MainContext.default()
+                    while not self._fs_query_event.is_set() and time.monotonic() < deadline:
+                        ctx.iteration(False)
+                        time.sleep(0.005)
+                else:
+                    self._fs_query_event.wait(0.45)
+                xr_wear.unload_kwin_fullscreen_probe(self._session_bus)
+                return list(self._fs_query_result)
+        return xr_wear.query_fullscreen_windows_fallback(session_bus=None, allow_dbus_daemon=False)
 
     @dbus.service.method(IFACE_NAME, in_signature="si", out_signature="s")
     def ProbeOpenRGBJson(self, host: str, port: int) -> str:

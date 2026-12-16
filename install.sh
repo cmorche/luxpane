@@ -13,6 +13,7 @@ install_daemon() {
         "lg_monitor_ddc.py"
         "gigabyte_m27q.py"
         "xr_glasses.py"
+        "xr_wear.py"
         "rayneo_hid.py"
         "monitor_control.py"
         "qmk_srgb.py"

@@ -43,9 +43,14 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from typing import Any
+
+# Process-wide lock serializing /dev/hidraw writes/reads between ephemeral RayNeoHID commands
+# and the background XRWearMonitor proximity sensor watcher.
+RAYNEO_HID_LOCK = threading.RLock()
 
 
 def resolve_wayland_env() -> dict[str, str] | None:
@@ -474,31 +479,32 @@ class RayNeoHID:
                 break
 
     def send_command(self, cmd: int, *args: int, wait_ack: bool = True, timeout: float = 0.4) -> bytes | None:
-        self._drain_rx()
-        pkt = self._build_packet(cmd, *args)
-        if self.verbose:
-            print(f"TX: {pkt[:16].hex(' ')}")
-        os.write(self.fd, pkt)
-        if not wait_ack:
+        with RAYNEO_HID_LOCK:
+            self._drain_rx()
+            pkt = self._build_packet(cmd, *args)
+            if self.verbose:
+                print(f"TX: {pkt[:16].hex(' ')}")
+            os.write(self.fd, pkt)
+            if not wait_ack:
+                return None
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                rem = max(0.0, deadline - time.monotonic())
+                r, _, _ = select.select([self.fd], [], [], rem)
+                if not r:
+                    break
+                try:
+                    raw = os.read(self.fd, RAYNEO_FRAME_SIZE)
+                except BlockingIOError:
+                    continue
+                if len(raw) < 10 or raw[0] != 0x99:
+                    continue
+                if raw[1] == RAYNEO_REPORT_EVENT:
+                    if self.verbose:
+                        print(f"RX [0xC8]: {raw[:24].hex(' ')}")
+                    if raw[8] == (cmd & 0xFF):
+                        return raw
             return None
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            rem = max(0.0, deadline - time.monotonic())
-            r, _, _ = select.select([self.fd], [], [], rem)
-            if not r:
-                break
-            try:
-                raw = os.read(self.fd, RAYNEO_FRAME_SIZE)
-            except BlockingIOError:
-                continue
-            if len(raw) < 10 or raw[0] != 0x99:
-                continue
-            if raw[1] == RAYNEO_REPORT_EVENT:
-                if self.verbose:
-                    print(f"RX [0xC8]: {raw[:24].hex(' ')}")
-                if raw[8] == (cmd & 0xFF):
-                    return raw
-        return None
 
     def get_device_info(self) -> dict[str, Any]:
         ack = self.send_command(RAYNEO_CMD_DEVICE_INFO, wait_ack=True, timeout=0.45)
@@ -583,7 +589,7 @@ class RayNeoAdapter(XRAdapter):
 
     def read_state(self, cache: dict[str, Any], brightness_only: bool = False) -> dict[str, Any]:
         state = super().read_state(cache, brightness_only=brightness_only)
-        state["power"] = bool(cache.get("power", state.get("power", True)))
+        state["power"] = bool(cache.get("power", True)) and bool(state.get("power", True))
         if self.path:
             try:
                 with RayNeoHID(self.path) as xr:
@@ -626,12 +632,19 @@ class RayNeoAdapter(XRAdapter):
                 return ""
             if prop in ("power", "standby"):
                 want_on = bool(value) if prop == "power" else False
+                conn = connector or self.connector
+                err = ""
+                if want_on and conn:
+                    # Re-enable the DP output first so the MCU has a signal when the panel wakes.
+                    err = kscreen_set_power(conn, True)
                 with RayNeoHID(self.path) as xr:
-                    acked = xr.set_panel_power(want_on)
+                    xr.set_panel_power(want_on)
+                if not want_on and conn:
+                    # The MCU alone re-lights the OLED when it still sees an active DP signal,
+                    # so also drop the DisplayPort output to keep the panel dark.
+                    err = kscreen_set_power(conn, False)
                 cache["power"] = want_on
-                if not acked and connector:
-                    return kscreen_set_power(connector, want_on)
-                return ""
+                return err
             if prop == "dp_power":
                 if not connector:
                     return "RayNeo KScreen output not found"

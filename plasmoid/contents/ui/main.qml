@@ -372,7 +372,9 @@ PlasmoidItem {
                     xrAudioMode: (m.xr_audio_mode !== undefined) ? Math.round(Number(m.xr_audio_mode)) : 0,
                     sbsEnabled: !!m.sbs_enabled,
                     refreshHz: (m.refresh_hz !== undefined && m.refresh_hz > 0) ? Math.round(Number(m.refresh_hz)) : 60,
-                    wearSensorEnabled: m.wear_sensor_enabled !== undefined ? !!m.wear_sensor_enabled : true
+                    wearSensorEnabled: m.wear_sensor_enabled !== undefined ? !!m.wear_sensor_enabled : true,
+                    xrWorn: (m.xr_worn !== undefined && m.xr_worn !== null) ? Math.round(Number(m.xr_worn)) : -1,
+                    xrSmartRemove: m.xr_smart_remove !== undefined ? !!m.xr_smart_remove : true
                 })
             }
             root.recomputeAllDisplaysAvg()
@@ -393,6 +395,7 @@ PlasmoidItem {
             monitorsModel.setProperty(k, "supportsWearSensor", !!(mon.supports_wear_sensor || mon.supports_rayneo))
             monitorsModel.setProperty(k, "supportsXrVolume", !!mon.supports_xr_volume)
             monitorsModel.setProperty(k, "supportsXrAudioMode", !!mon.supports_xr_audio_mode)
+            if (mon.xr_worn !== undefined && mon.xr_worn !== null) monitorsModel.setProperty(k, "xrWorn", Math.round(Number(mon.xr_worn)))
             if (!recent && !root.monDragActive) {
                 if (mon.brightness !== undefined && mon.brightness >= 0) {
                     monitorsModel.setProperty(k, "brightness", Math.round(Number(mon.brightness)))
@@ -401,6 +404,7 @@ PlasmoidItem {
                 if (mon.sbs_enabled !== undefined) monitorsModel.setProperty(k, "sbsEnabled", !!mon.sbs_enabled)
                 if (mon.refresh_hz !== undefined && mon.refresh_hz > 0) monitorsModel.setProperty(k, "refreshHz", Math.round(Number(mon.refresh_hz)))
                 if (mon.wear_sensor_enabled !== undefined) monitorsModel.setProperty(k, "wearSensorEnabled", !!mon.wear_sensor_enabled)
+                if (mon.xr_smart_remove !== undefined) monitorsModel.setProperty(k, "xrSmartRemove", !!mon.xr_smart_remove)
                 if (mon.volume !== undefined && mon.volume >= 0) monitorsModel.setProperty(k, "volume", Math.round(Number(mon.volume)))
                 if (mon.xr_audio_mode !== undefined) monitorsModel.setProperty(k, "xrAudioMode", Math.round(Number(mon.xr_audio_mode)))
             }
@@ -724,6 +728,11 @@ PlasmoidItem {
     function sendDisplayWearSensor(monId, enabled) {
         root.monError = ""
         rpcCall("SetMonitorProperty", [String(monId), "wear_sensor", enabled ? 1 : 0], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'wear_sensor' " + (enabled ? 1 : 0))
+    }
+
+    function sendDisplaySmartRemove(monId, enabled) {
+        root.monError = ""
+        rpcCall("SetMonitorProperty", [String(monId), "xr_smart_remove", enabled ? 1 : 0], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'xr_smart_remove' " + (enabled ? 1 : 0))
     }
 
     function sendDisplayVolume(monId, pct) {
@@ -1894,6 +1903,12 @@ PlasmoidItem {
                             opacity: 0.6
                         }
                         PlasmaComponents.Label {
+                            visible: model.supportsXr && model.xrWorn >= 0
+                            text: model.xrWorn === 1 ? "Worn" : "Off"
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            color: model.xrWorn === 1 ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
+                        }
+                        PlasmaComponents.Label {
                             visible: model.supportsXr && model.xrBrightnessBadge.length > 0
                             text: model.xrBrightnessBadge
                             font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1962,59 +1977,43 @@ PlasmoidItem {
                         RowLayout {
                             Layout.fillWidth: true
                             visible: model.supportsSbs || model.supportsRefreshToggle
-                            spacing: 4
+                            spacing: 6
 
                             PlasmaComponents.Button {
+                                id: xrSbsToggleBtn
                                 Layout.fillWidth: true
                                 visible: model.supportsSbs
-                                text: "2D"
-                                highlighted: !model.sbsEnabled
-                                onClicked: {
-                                    if (model.sbsEnabled) {
-                                        root.monEditTs[model.monId] = Date.now()
-                                        monitorsModel.setProperty(index, "sbsEnabled", false)
-                                        root.sendDisplaySbs(model.monId, false)
-                                    }
-                                }
-                            }
-
-                            PlasmaComponents.Button {
-                                Layout.fillWidth: true
-                                visible: model.supportsSbs
-                                text: "3D SBS"
+                                checkable: true
+                                Binding { target: xrSbsToggleBtn; property: "checked"; value: model.sbsEnabled }
+                                text: model.sbsEnabled ? "3D SBS: ON" : "3D SBS: OFF"
                                 highlighted: model.sbsEnabled
+                                PlasmaComponents.ToolTip.visible: hovered
+                                PlasmaComponents.ToolTip.text: model.sbsEnabled ? "Switch glasses back to 2D (1920x1080)" : "Switch glasses to 3D Side-by-Side (3840x1080 @ 60Hz)"
                                 onClicked: {
-                                    if (!model.sbsEnabled) {
-                                        root.monEditTs[model.monId] = Date.now()
-                                        monitorsModel.setProperty(index, "sbsEnabled", true)
-                                        monitorsModel.setProperty(index, "refreshHz", 60)
-                                        root.sendDisplaySbs(model.monId, true)
-                                    }
-                                }
-                            }
-
-                            PlasmaComponents.Button {
-                                Layout.fillWidth: true
-                                visible: model.supportsRefreshToggle
-                                text: "60Hz"
-                                highlighted: model.refreshHz <= 60
-                                onClicked: {
+                                    var nextSbs = !model.sbsEnabled
                                     root.monEditTs[model.monId] = Date.now()
-                                    monitorsModel.setProperty(index, "refreshHz", 60)
-                                    root.sendDisplayRefresh(model.monId, 60)
+                                    monitorsModel.setProperty(index, "sbsEnabled", nextSbs)
+                                    if (nextSbs) monitorsModel.setProperty(index, "refreshHz", 60)
+                                    root.sendDisplaySbs(model.monId, nextSbs)
                                 }
                             }
 
                             PlasmaComponents.Button {
+                                id: xrHzToggleBtn
                                 Layout.fillWidth: true
                                 visible: model.supportsRefreshToggle
-                                text: "120Hz"
+                                checkable: true
+                                Binding { target: xrHzToggleBtn; property: "checked"; value: (model.refreshHz >= 100 && !model.sbsEnabled) }
                                 enabled: !model.sbsEnabled
+                                text: (model.refreshHz >= 100 && !model.sbsEnabled) ? "Refresh: 120Hz" : "Refresh: 60Hz"
                                 highlighted: model.refreshHz >= 100 && !model.sbsEnabled
+                                PlasmaComponents.ToolTip.visible: hovered
+                                PlasmaComponents.ToolTip.text: model.sbsEnabled ? "120Hz is unavailable while 3D SBS is active" : "Toggle glasses refresh rate between 60Hz and 120Hz"
                                 onClicked: {
+                                    var nextHz = (model.refreshHz >= 100) ? 60 : 120
                                     root.monEditTs[model.monId] = Date.now()
-                                    monitorsModel.setProperty(index, "refreshHz", 120)
-                                    root.sendDisplayRefresh(model.monId, 120)
+                                    monitorsModel.setProperty(index, "refreshHz", nextHz)
+                                    root.sendDisplayRefresh(model.monId, nextHz)
                                 }
                             }
                         }
@@ -2112,6 +2111,33 @@ PlasmoidItem {
                                     root.monEditTs[model.monId] = Date.now()
                                     monitorsModel.setProperty(index, "wearSensorEnabled", checked)
                                     root.sendDisplayWearSensor(model.monId, checked)
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: model.supportsWearSensor
+                            PlasmaComponents.Label {
+                                text: "Pause FS & Restore Audio"
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                opacity: 0.75
+                                Layout.fillWidth: true
+                                PlasmaComponents.ToolTip.visible: smartRmHover.containsMouse
+                                PlasmaComponents.ToolTip.text: "When removed from face: pause media if fullscreen on glasses and restore previous audio device"
+                                MouseArea {
+                                    id: smartRmHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                }
+                            }
+                            PlasmaComponents.Switch {
+                                id: xrSmartRemoveSwitch
+                                Binding { target: xrSmartRemoveSwitch; property: "checked"; value: model.xrSmartRemove }
+                                onToggled: {
+                                    root.monEditTs[model.monId] = Date.now()
+                                    monitorsModel.setProperty(index, "xrSmartRemove", checked)
+                                    root.sendDisplaySmartRemove(model.monId, checked)
                                 }
                             }
                         }
