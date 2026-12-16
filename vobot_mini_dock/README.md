@@ -3,10 +3,11 @@
 Controls the Vobot Mini Dock's built-in 14-LED ambient RGB strip over Wi-Fi (UDP port `19520`) in sync with LuxPane on Linux or Windows — or independently with its own manual color slider, brightness slider, or standalone spectrum fade — while keeping your clock, weather, Home Assistant, or `nvtop` apps on screen.
 
 When you open the **LuxPaneRGB** app on the Vobot Mini Dock's screen, it also acts as a **two-way LVGL 9.1 desk controller**:
-- **Live Telemetry:** Displays the active LuxPane Scene, glowing RGB color swatch (`#RRGGBB` + brightness %), and a live PC Display Brightness progress bar.
+- **Live Card Dashboard:** Displays a live connection status dot (green = active, amber = waiting), color-coded Scene pill (`DAY` / `NIGHT` / `FOCUS` / `AMBIENT` / `DARK`), a Desk RGB card (glowing swatch, `#RRGGBB` readout, and RGB brightness bar), and a PC Displays brightness card.
 - **Physical Rotary Encoder Knob (`UDP :19521` back to PC):**
   - **Rotate Knob:** Adjusts all active PC monitor brightnesses (`+/- 5%`) with native desktop Brightness OSD.
-  - **Press Knob (Click):** Cycles LuxPane Scene presets (`Day` -> `Night` -> `Focus` -> `Dark`).
+  - **Single Click (`1x`):** Cycles LuxPane Scene presets (`Day` -> `Night` -> `Focus` -> `Dark`).
+  - **Double Click (`2x`):** Toggles Desk RGB Power On/Off.
   - **Press ESC:** Exits cleanly back to your clock/launcher while background RGB UDP sync keeps running.
 
 ## Step 1: Enable Developer Mode on the Vobot Mini Dock
