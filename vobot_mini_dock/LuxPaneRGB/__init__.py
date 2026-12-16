@@ -15,6 +15,7 @@ Features:
 """
 
 import asyncio
+import gc
 import json
 import socket
 import time
@@ -58,6 +59,7 @@ _state = {
 }
 
 _scr = None
+_ui_active = False
 _conn_dot = None
 _scene_pill = None
 _lbl_scene = None
@@ -154,7 +156,7 @@ def _apply_ambient(msg):
 
 
 def _refresh_ui():
-    if lv is None or _scr is None or _lbl_rgb is None:
+    if lv is None or not _ui_active or _scr is None or _lbl_rgb is None:
         return
     try:
         online = _last_rx_ms is not None and _elapsed_ms(_now_ms(), _last_rx_ms) <= LINK_ONLINE_MS
@@ -262,6 +264,7 @@ async def _udp_loop():
         print("LuxPane UDP bind failed:", exc)
         return
 
+    gc_ticks = 0
     while True:
         latest_msg = None
         for _ in range(8):
@@ -280,6 +283,10 @@ async def _udp_loop():
                 break
         if latest_msg is not None:
             _apply_ambient(latest_msg)
+            gc_ticks += 1
+            if gc_ticks >= 200:
+                gc_ticks = 0
+                gc.collect()
         await asyncio.sleep_ms(40)
 
 
@@ -309,130 +316,144 @@ async def on_boot(apm):
 
 
 async def on_start():
-    global _scr, _conn_dot, _scene_pill, _lbl_scene, _swatch
+    global _scr, _ui_active, _conn_dot, _scene_pill, _lbl_scene, _swatch
     global _lbl_rgb, _lbl_rgb_bri, _rgb_bar_fill, _lbl_disp_pct, _bar_fill
     _ensure_listener()
     if lv is None:
         return
 
-    scr = lv.obj()
-    scr.set_style_bg_color(lv.color_make(12, 16, 24), 0)
-    _safe_style(scr, "set_style_pad_all", 0, 0)
-    _safe_style(scr, "remove_flag", lv.OBJ_FLAG.SCROLLABLE)
+    if _scr is None:
+        scr = lv.obj()
+        scr.set_style_bg_color(lv.color_make(12, 16, 24), 0)
+        _safe_style(scr, "set_style_pad_all", 0, 0)
+        _safe_style(scr, "remove_flag", lv.OBJ_FLAG.SCROLLABLE)
 
-    # ---- Header: Connection dot + Title (left) | Scene Pill (right) ----
-    _conn_dot = lv.obj(scr)
-    _conn_dot.set_size(8, 8)
-    _conn_dot.set_pos(16, 17)
-    _conn_dot.set_style_radius(4, 0)
-    _conn_dot.set_style_border_width(0, 0)
-    _conn_dot.set_style_bg_color(lv.color_make(245, 158, 11), 0)
+        # ---- Header: Connection dot + Title (left) | Scene Pill (right) ----
+        _conn_dot = lv.obj(scr)
+        _conn_dot.set_size(8, 8)
+        _conn_dot.set_pos(16, 17)
+        _conn_dot.set_style_radius(4, 0)
+        _conn_dot.set_style_border_width(0, 0)
+        _conn_dot.set_style_bg_color(lv.color_make(245, 158, 11), 0)
 
-    lbl_title = lv.label(scr)
-    lbl_title.set_text("LuxPane")
-    lbl_title.set_style_text_color(lv.color_make(62, 243, 194), 0)
-    lbl_title.set_pos(30, 12)
+        lbl_title = lv.label(scr)
+        lbl_title.set_text("LuxPane")
+        lbl_title.set_style_text_color(lv.color_make(62, 243, 194), 0)
+        lbl_title.set_pos(30, 12)
 
-    _scene_pill = lv.obj(scr)
-    _scene_pill.set_size(92, 24)
-    _scene_pill.align(lv.ALIGN.TOP_RIGHT, -14, 9)
-    _scene_pill.set_style_radius(12, 0)
-    _scene_pill.set_style_border_width(1, 0)
-    _safe_style(_scene_pill, "set_style_pad_all", 0, 0)
-    _safe_style(_scene_pill, "remove_flag", lv.OBJ_FLAG.SCROLLABLE)
+        _scene_pill = lv.obj(scr)
+        _scene_pill.set_size(92, 24)
+        _scene_pill.align(lv.ALIGN.TOP_RIGHT, -14, 9)
+        _scene_pill.set_style_radius(12, 0)
+        _scene_pill.set_style_border_width(1, 0)
+        _safe_style(_scene_pill, "set_style_pad_all", 0, 0)
+        _safe_style(_scene_pill, "remove_flag", lv.OBJ_FLAG.SCROLLABLE)
 
-    _lbl_scene = lv.label(_scene_pill)
-    _lbl_scene.set_text("MANUAL")
-    _lbl_scene.align(lv.ALIGN.CENTER, 0, 0)
+        _lbl_scene = lv.label(_scene_pill)
+        _lbl_scene.set_text("MANUAL")
+        _lbl_scene.align(lv.ALIGN.CENTER, 0, 0)
 
-    # ---- Card 1: Desk RGB Swatch + Hex + RGB Brightness Bar ----
-    rgb_card = _make_card(scr, 14, 42, 292, 90)
+        # ---- Card 1: Desk RGB Swatch + Hex + RGB Brightness Bar ----
+        rgb_card = _make_card(scr, 14, 42, 292, 90)
 
-    _swatch = lv.obj(rgb_card)
-    _swatch.set_size(58, 58)
-    _swatch.align(lv.ALIGN.LEFT_MID, 14, 0)
-    _swatch.set_style_radius(29, 0)
-    _swatch.set_style_border_width(3, 0)
+        _swatch = lv.obj(rgb_card)
+        _swatch.set_size(58, 58)
+        _swatch.align(lv.ALIGN.LEFT_MID, 14, 0)
+        _swatch.set_style_radius(29, 0)
+        _swatch.set_style_border_width(3, 0)
 
-    lbl_rgb_hdr = lv.label(rgb_card)
-    lbl_rgb_hdr.set_text("DESK RGB")
-    lbl_rgb_hdr.set_style_text_color(lv.color_make(127, 145, 170), 0)
-    lbl_rgb_hdr.set_pos(86, 12)
+        lbl_rgb_hdr = lv.label(rgb_card)
+        lbl_rgb_hdr.set_text("DESK RGB")
+        lbl_rgb_hdr.set_style_text_color(lv.color_make(127, 145, 170), 0)
+        lbl_rgb_hdr.set_pos(86, 12)
 
-    _lbl_rgb = lv.label(rgb_card)
-    _lbl_rgb.set_pos(86, 33)
+        _lbl_rgb = lv.label(rgb_card)
+        _lbl_rgb.set_pos(86, 33)
 
-    _lbl_rgb_bri = lv.label(rgb_card)
-    _lbl_rgb_bri.set_style_text_color(lv.color_make(216, 222, 233), 0)
-    _lbl_rgb_bri.align(lv.ALIGN.TOP_RIGHT, -14, 33)
+        _lbl_rgb_bri = lv.label(rgb_card)
+        _lbl_rgb_bri.set_style_text_color(lv.color_make(216, 222, 233), 0)
+        _lbl_rgb_bri.align(lv.ALIGN.TOP_RIGHT, -14, 33)
 
-    rgb_bar_bg = lv.obj(rgb_card)
-    rgb_bar_bg.set_size(192, 8)
-    rgb_bar_bg.set_pos(86, 62)
-    rgb_bar_bg.set_style_radius(4, 0)
-    rgb_bar_bg.set_style_bg_color(lv.color_make(38, 46, 62), 0)
-    rgb_bar_bg.set_style_border_width(0, 0)
-    _safe_style(rgb_bar_bg, "set_style_pad_all", 0, 0)
+        rgb_bar_bg = lv.obj(rgb_card)
+        rgb_bar_bg.set_size(192, 8)
+        rgb_bar_bg.set_pos(86, 62)
+        rgb_bar_bg.set_style_radius(4, 0)
+        rgb_bar_bg.set_style_bg_color(lv.color_make(38, 46, 62), 0)
+        rgb_bar_bg.set_style_border_width(0, 0)
+        _safe_style(rgb_bar_bg, "set_style_pad_all", 0, 0)
 
-    _rgb_bar_fill = lv.obj(rgb_bar_bg)
-    _rgb_bar_fill.set_size(120, 8)
-    _rgb_bar_fill.align(lv.ALIGN.LEFT_MID, 0, 0)
-    _rgb_bar_fill.set_style_radius(4, 0)
-    _rgb_bar_fill.set_style_border_width(0, 0)
+        _rgb_bar_fill = lv.obj(rgb_bar_bg)
+        _rgb_bar_fill.set_size(120, 8)
+        _rgb_bar_fill.align(lv.ALIGN.LEFT_MID, 0, 0)
+        _rgb_bar_fill.set_style_radius(4, 0)
+        _rgb_bar_fill.set_style_border_width(0, 0)
 
-    # ---- Card 2: PC Displays Brightness Bar ----
-    disp_card = _make_card(scr, 14, 140, 292, 66)
+        # ---- Card 2: PC Displays Brightness Bar ----
+        disp_card = _make_card(scr, 14, 140, 292, 66)
 
-    lbl_disp_hdr = lv.label(disp_card)
-    lbl_disp_hdr.set_text("PC DISPLAYS")
-    lbl_disp_hdr.set_style_text_color(lv.color_make(127, 145, 170), 0)
-    lbl_disp_hdr.set_pos(14, 11)
+        lbl_disp_hdr = lv.label(disp_card)
+        lbl_disp_hdr.set_text("PC DISPLAYS")
+        lbl_disp_hdr.set_style_text_color(lv.color_make(127, 145, 170), 0)
+        lbl_disp_hdr.set_pos(14, 11)
 
-    _lbl_disp_pct = lv.label(disp_card)
-    _lbl_disp_pct.set_style_text_color(lv.color_make(56, 189, 248), 0)
-    _lbl_disp_pct.align(lv.ALIGN.TOP_RIGHT, -14, 11)
+        _lbl_disp_pct = lv.label(disp_card)
+        _lbl_disp_pct.set_style_text_color(lv.color_make(56, 189, 248), 0)
+        _lbl_disp_pct.align(lv.ALIGN.TOP_RIGHT, -14, 11)
 
-    bar_bg = lv.obj(disp_card)
-    bar_bg.set_size(264, 14)
-    bar_bg.align(lv.ALIGN.BOTTOM_MID, 0, -13)
-    bar_bg.set_style_radius(7, 0)
-    bar_bg.set_style_bg_color(lv.color_make(38, 46, 62), 0)
-    bar_bg.set_style_border_width(0, 0)
-    _safe_style(bar_bg, "set_style_pad_all", 0, 0)
+        bar_bg = lv.obj(disp_card)
+        bar_bg.set_size(264, 14)
+        bar_bg.align(lv.ALIGN.BOTTOM_MID, 0, -13)
+        bar_bg.set_style_radius(7, 0)
+        bar_bg.set_style_bg_color(lv.color_make(38, 46, 62), 0)
+        bar_bg.set_style_border_width(0, 0)
+        _safe_style(bar_bg, "set_style_pad_all", 0, 0)
 
-    _bar_fill = lv.obj(bar_bg)
-    _bar_fill.set_size(132, 14)
-    _bar_fill.align(lv.ALIGN.LEFT_MID, 0, 0)
-    _bar_fill.set_style_radius(7, 0)
-    _bar_fill.set_style_bg_color(lv.color_make(56, 189, 248), 0)
-    _bar_fill.set_style_border_width(0, 0)
+        _bar_fill = lv.obj(bar_bg)
+        _bar_fill.set_size(132, 14)
+        _bar_fill.align(lv.ALIGN.LEFT_MID, 0, 0)
+        _bar_fill.set_style_radius(7, 0)
+        _bar_fill.set_style_bg_color(lv.color_make(56, 189, 248), 0)
+        _bar_fill.set_style_border_width(0, 0)
 
-    # ---- Footer Hint ----
-    hint = lv.label(scr)
-    hint.set_text("Turn: Bri  |  1x: Scene  |  2x: Power")
-    hint.set_style_text_color(lv.color_make(120, 134, 156), 0)
-    hint.align(lv.ALIGN.BOTTOM_MID, 0, -8)
+        # ---- Footer Hint ----
+        hint = lv.label(scr)
+        hint.set_text("Turn: Bri  |  1x: Scene  |  2x: Power")
+        hint.set_style_text_color(lv.color_make(120, 134, 156), 0)
+        hint.align(lv.ALIGN.BOTTOM_MID, 0, -8)
+
+        try:
+            if hasattr(scr, "add_event"):
+                scr.add_event(_on_key_event, lv.EVENT.KEY, None)
+            elif hasattr(scr, "add_event_cb"):
+                scr.add_event_cb(_on_key_event, lv.EVENT.KEY, None)
+        except Exception:
+            pass
+
+        _scr = scr
 
     try:
-        if hasattr(scr, "add_event"):
-            scr.add_event(_on_key_event, lv.EVENT.KEY, None)
-        elif hasattr(scr, "add_event_cb"):
-            scr.add_event_cb(_on_key_event, lv.EVENT.KEY, None)
         grp = lv.group_get_default()
         if grp is not None:
-            grp.add_obj(scr)
-            lv.group_focus_obj(scr)
+            grp.add_obj(_scr)
+            lv.group_focus_obj(_scr)
     except Exception:
         pass
 
-    _scr = scr
+    _ui_active = True
     _refresh_ui()
-    lv.scr_load(scr)
+    lv.scr_load(_scr)
 
 
 async def on_stop():
-    global _scr, _conn_dot, _scene_pill, _lbl_scene, _swatch
-    global _lbl_rgb, _lbl_rgb_bri, _rgb_bar_fill, _lbl_disp_pct, _bar_fill
+    global _ui_active, _click_task, _click_count
+    _ui_active = False
+    _click_count = 0
+    if _click_task is not None:
+        try:
+            _click_task.cancel()
+        except Exception:
+            pass
+        _click_task = None
     if lv is not None and _scr is not None:
         try:
             grp = lv.group_get_default()
@@ -440,21 +461,7 @@ async def on_stop():
                 grp.remove_obj(_scr)
         except Exception:
             pass
-        try:
-            if hasattr(lv, "screen_active") and lv.screen_active() != _scr:
-                _scr.delete()
-        except Exception:
-            pass
-    _scr = None
-    _conn_dot = None
-    _scene_pill = None
-    _lbl_scene = None
-    _swatch = None
-    _lbl_rgb = None
-    _lbl_rgb_bri = None
-    _rgb_bar_fill = None
-    _lbl_disp_pct = None
-    _bar_fill = None
+    gc.collect()
 
 
 async def on_running_foreground():
