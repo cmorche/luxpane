@@ -13,9 +13,9 @@ Supported backends (selected automatically per monitor in capability priority or
    - Works even when DisplayPort MST hubs or Thunderbolt docks block DDC/CI over video cables.
 3. gigabyte_usb (/dev/bus/usb/BBB/DDD, VID 0x2109 PID 0x8883):
    - Controls Gigabyte M-series OSD Sidekick registers and KVM switching over USB control transfers.
-3b. rayneo_usb (/dev/hidrawX, VID 0x1BBB PID 0xAF50):
-   - Controls RayNeo Air 3s / 3s Pro / 4 Pro XR glasses via native USB HID (hardware brightness,
-     3D SBS / 2D switching, 60/120 Hz panel refresh, wear auto-sleep) + KDE KScreen power/mode sync.
+3b. xr_glasses (RayNeo Air/GT, XREAL Air family, VITURE, Rokid):
+   - Device-agnostic capability-driven XR glasses backend combining vendor USB HID protocols
+     with sysfs DRM EDID -> KDE KScreen Wayland power, brightness, and mode synchronization.
 4. kde_screenbrightness (org.kde.ScreenBrightness session D-Bus API):
    - Universal brightness control for KDE Plasma 6.2+ (covers MST-docked displays without USB-DDC,
      Wayland HDR brightness scaling, and internal laptop eDP panels).
@@ -43,8 +43,8 @@ from typing import Any
 
 import gigabyte_m27q
 import lg_monitor_ddc
-import rayneo_hid
 import tv_control
+import xr_glasses
 
 STANDARD_INPUTS = [
     {"code": 0x0F, "label": "DP 1"},
@@ -79,8 +79,15 @@ def _monitors_match(name_a: str, name_b: str) -> bool:
         return True
     if ("M27Q" in ta and "M27Q" in tb) or ("GIGABYTE" in ta and "GIGABYTE" in tb):
         return True
-    if ("RAYNEO" in ta or "SMARTGLASSES" in ta) and ("RAYNEO" in tb or "SMARTGLASSES" in tb):
-        return True
+    xr_groups = (
+        ("RAYNEO", "SMARTGLASSES"),
+        ("XREAL", "NREAL"),
+        ("VITURE",),
+        ("ROKID",),
+    )
+    for grp in xr_groups:
+        if any(g in ta for g in grp) and any(g in tb for g in grp):
+            return True
     return False
 
 
@@ -361,77 +368,24 @@ def _read_gigabyte_usb_state(dev_path: str, brightness_only: bool = False) -> di
 
 
 # ---------------------------------------------------------------------------
-# Backend 3b: RayNeo Air XR Glasses (1BBB:AF50) + KScreen Wayland
+# Backend 3b: Device-Agnostic XR Glasses (RayNeo / XREAL / VITURE / Rokid)
 # ---------------------------------------------------------------------------
 
-_RAYNEO_STATE_CACHE: dict[str, dict[str, Any]] = {}
+_XR_STATE_CACHE: dict[str, dict[str, Any]] = {}
 
 
-def _discover_rayneo_usb() -> list[dict]:
-    devs = rayneo_hid.discover_rayneo_hid()
-    if not devs:
+def _discover_xr_glasses() -> list[dict]:
+    try:
+        return xr_glasses.discover_xr_glasses()
+    except Exception:
         return []
-    results = []
-    kout = rayneo_hid.find_kscreen_output()
-    for d in devs:
-        suffix = d["serial"] or d["hidraw"]
-        results.append(
-            {
-                "id": f"rayneo_usb:{suffix}",
-                "name": "RayNeo Air 3s",
-                "backend": "rayneo_usb",
-                "backend_label": f"RayNeo HID ({d['path']})",
-                "path": d["path"],
-                "connector": kout["connector"] if kout else "",
-            }
-        )
-    return results
 
 
-def _read_rayneo_usb_state(dev_path: str, brightness_only: bool = False) -> dict:
-    kout = rayneo_hid.find_kscreen_output()
-    connector = kout["connector"] if kout else ""
-    cached = _RAYNEO_STATE_CACHE.setdefault(
-        dev_path, {"brightness": 60, "wear_sensor_enabled": True}
+def _read_xr_glasses_state(descriptor: dict[str, Any], brightness_only: bool = False) -> dict:
+    cache = _XR_STATE_CACHE.setdefault(
+        descriptor["id"], {"brightness": 60, "wear_sensor_enabled": True}
     )
-    info: dict[str, Any] = {}
-    err = ""
-    if not brightness_only:
-        try:
-            with rayneo_hid.RayNeoHID(dev_path) as xr:
-                info = xr.get_device_info()
-        except PermissionError as e:
-            err = f"Permission denied ({e.filename}). Install udev/70-monitor-rgb.rules."
-        except Exception as e:
-            err = str(e)
-
-    return {
-        "brightness": int(cached.get("brightness", 60)),
-        "power": bool(kout["enabled"]) if kout else True,
-        "contrast": -1,
-        "volume": -1,
-        "muted": None,
-        "input": -1,
-        "color_preset": -1,
-        "hours": -1,
-        "connector": connector,
-        "sbs_enabled": bool(kout["sbs"]) if kout else False,
-        "refresh_hz": int(kout["refresh_hz"]) if kout else 60,
-        "wear_sensor_enabled": bool(cached.get("wear_sensor_enabled", True)),
-        "board_id": info.get("board_id_hex", ""),
-        "hw_rev": info.get("hw_rev", ""),
-        "supports_contrast": False,
-        "supports_volume": False,
-        "supports_mute": False,
-        "supports_input": False,
-        "supports_color_preset": False,
-        "supports_standby": bool(connector),
-        "supports_kvm": False,
-        "supports_rayneo": True,
-        "inputs": [],
-        "color_presets": [],
-        "error": err,
-    }
+    return xr_glasses.get_adapter(descriptor).read_state(cache, brightness_only=brightness_only)
 
 
 # ---------------------------------------------------------------------------
@@ -751,7 +705,7 @@ def discover_monitors(include_internal: bool = False, force_refresh: bool = Fals
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         f_lg = pool.submit(_discover_lg_usb)
         f_gb = pool.submit(_discover_gigabyte_usb)
-        f_xr = pool.submit(_discover_rayneo_usb)
+        f_xr = pool.submit(_discover_xr_glasses)
         f_ddc = pool.submit(_discover_ddcutil)
         f_kde = pool.submit(_discover_kde_displays)
         lg_list = f_lg.result()
@@ -779,7 +733,7 @@ def discover_monitors(include_internal: bool = False, force_refresh: bool = Fals
                     matched = p
                     break
             if matched is not None:
-                if matched.get("backend") != "rayneo_usb":
+                if matched.get("backend") != "xr_glasses":
                     if len(kde_mon["name"]) > len(matched["name"]) or "Monitor" in matched["name"]:
                         matched["name"] = kde_mon["name"]
                 matched["kde_name"] = kde_mon["kde_name"]
@@ -859,8 +813,8 @@ def get_all_monitors_state(include_internal: bool = False, brightness_only: bool
             st = _read_lg_usb_state(m["path"], brightness_only=brightness_only)
         elif backend == "gigabyte_usb":
             st = _read_gigabyte_usb_state(m["path"], brightness_only=brightness_only)
-        elif backend == "rayneo_usb":
-            st = _read_rayneo_usb_state(m["path"], brightness_only=brightness_only)
+        elif backend == "xr_glasses":
+            st = _read_xr_glasses_state(m, brightness_only=brightness_only)
         elif backend == "ddcutil":
             st = _read_ddcutil_state(m["bus"], brightness_only=brightness_only)
         elif backend == "kde_screenbrightness":
@@ -985,52 +939,11 @@ def set_monitor_property(monitor_id: str, prop: str, value: int) -> str:
         except Exception as e:
             return str(e)
 
-    if backend == "rayneo_usb":
-        dev_path = target["path"]
-        cached = _RAYNEO_STATE_CACHE.setdefault(
-            dev_path, {"brightness": 60, "wear_sensor_enabled": True}
+    if backend == "xr_glasses":
+        cache = _XR_STATE_CACHE.setdefault(
+            target["id"], {"brightness": 60, "wear_sensor_enabled": True}
         )
-        kout = rayneo_hid.find_kscreen_output()
-        connector = (kout["connector"] if kout else "") or target.get("connector", "")
-        try:
-            if prop == "brightness":
-                pct = max(0, min(100, int(value)))
-                with rayneo_hid.RayNeoHID(dev_path) as xr:
-                    xr.set_brightness_percent(pct)
-                cached["brightness"] = pct
-                return ""
-            if prop in ("power", "standby"):
-                if not connector:
-                    return "RayNeo KScreen output not found"
-                want_on = bool(value) if prop == "power" else False
-                return rayneo_hid.kscreen_set_power(connector, want_on)
-            if prop == "sbs":
-                enabled = bool(value)
-                with rayneo_hid.RayNeoHID(dev_path) as xr:
-                    xr.set_sbs_mode(enabled)
-                if connector:
-                    time.sleep(0.75)
-                    rayneo_hid.kscreen_set_mode(connector, 3840 if enabled else 1920, 1080, 60)
-                return ""
-            if prop == "refresh_hz":
-                hz = 120 if int(value) >= 100 else 60
-                if kout and kout.get("sbs") and hz == 120:
-                    return "120 Hz is unavailable in 3D SBS mode"
-                with rayneo_hid.RayNeoHID(dev_path) as xr:
-                    xr.set_refresh_rate(hz)
-                if connector:
-                    time.sleep(0.4)
-                    rayneo_hid.kscreen_set_mode(connector, 1920, 1080, hz)
-                return ""
-            if prop == "wear_sensor":
-                enabled = bool(value)
-                with rayneo_hid.RayNeoHID(dev_path) as xr:
-                    xr.set_wear_sensor(enabled)
-                cached["wear_sensor_enabled"] = enabled
-                return ""
-            return f"Unsupported property '{prop}' for RayNeo HID"
-        except Exception as e:
-            return str(e)
+        return xr_glasses.get_adapter(target).set_property(prop, value, cache)
 
     if backend == "kde_screenbrightness":
         if prop == "brightness":
@@ -1112,7 +1025,7 @@ def main() -> int:
     sub.add_parser("json", help="Dump discovered monitors and live state as JSON")
 
     p_set = sub.add_parser("set", help="Set a monitor property")
-    p_set.add_argument("monitor_id", help="Monitor ID from `list` (e.g. lg_usb:..., rayneo_usb:..., ddcutil:4, kde:display1)")
+    p_set.add_argument("monitor_id", help="Monitor ID from `list` (e.g. lg_usb:..., xr:rayneo:..., ddcutil:4, kde:display1)")
     p_set.add_argument(
         "property",
         choices=[
@@ -1123,11 +1036,13 @@ def main() -> int:
             "input",
             "color_preset",
             "power",
+            "dp_power",
             "standby",
             "kvm_toggle",
             "sbs",
             "refresh_hz",
             "wear_sensor",
+            "audio_mode",
         ],
     )
     p_set.add_argument("value", nargs="?", type=lambda x: int(x, 0), default=0)
@@ -1157,10 +1072,17 @@ def main() -> int:
                 parts.append(f"input=0x{m.get('input', 0):02X}")
             if m.get("hours", -1) >= 0:
                 parts.append(f"hours={m['hours']}")
-            if m.get("supports_rayneo"):
-                parts.append(f"mode={'3D-SBS' if m.get('sbs_enabled') else '2D'}")
-                parts.append(f"refresh={m.get('refresh_hz', 60)}Hz")
-                parts.append(f"wear_sleep={'on' if m.get('wear_sensor_enabled', True) else 'off'}")
+            if m.get("supports_xr") or m.get("supports_rayneo"):
+                if m.get("supports_sbs"):
+                    parts.append(f"mode={'3D-SBS' if m.get('sbs_enabled') else '2D'}")
+                if m.get("supports_refresh_toggle"):
+                    parts.append(f"refresh={m.get('refresh_hz', 60)}Hz")
+                if m.get("supports_xr_volume") and m.get("volume", -1) >= 0:
+                    parts.append(f"vol={m['volume']}%")
+                if m.get("supports_xr_audio_mode"):
+                    parts.append(f"audio={'Whisper' if m.get('xr_audio_mode') == 1 else 'Standard'}")
+                if m.get("supports_wear_sensor"):
+                    parts.append(f"wear_sleep={'on' if m.get('wear_sensor_enabled', True) else 'off'}")
             print("    " + ", ".join(parts))
         return 0
 

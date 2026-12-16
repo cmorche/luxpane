@@ -361,6 +361,15 @@ PlasmoidItem {
                     power: m.power !== undefined ? !!m.power : true,
                     reachable: m.reachable !== false,
                     supportsRayneo: !!m.supports_rayneo,
+                    supportsXr: !!(m.supports_xr || m.supports_rayneo),
+                    xrBrightnessBadge: String(m.xr_brightness_badge || (m.supports_rayneo ? "HW" : "")),
+                    supportsSbs: !!(m.supports_sbs || m.supports_rayneo),
+                    supportsRefreshToggle: !!(m.supports_refresh_toggle || m.supports_rayneo),
+                    supportsWearSensor: !!(m.supports_wear_sensor || m.supports_rayneo),
+                    supportsXrVolume: !!m.supports_xr_volume,
+                    supportsXrAudioMode: !!m.supports_xr_audio_mode,
+                    volume: (m.volume !== undefined && m.volume >= 0) ? Math.round(Number(m.volume)) : 50,
+                    xrAudioMode: (m.xr_audio_mode !== undefined) ? Math.round(Number(m.xr_audio_mode)) : 0,
                     sbsEnabled: !!m.sbs_enabled,
                     refreshHz: (m.refresh_hz !== undefined && m.refresh_hz > 0) ? Math.round(Number(m.refresh_hz)) : 60,
                     wearSensorEnabled: m.wear_sensor_enabled !== undefined ? !!m.wear_sensor_enabled : true
@@ -377,6 +386,13 @@ PlasmoidItem {
             monitorsModel.setProperty(k, "backendLabel", String(mon.backend_label || mon.backend || ""))
             monitorsModel.setProperty(k, "reachable", mon.reachable !== false)
             monitorsModel.setProperty(k, "supportsRayneo", !!mon.supports_rayneo)
+            monitorsModel.setProperty(k, "supportsXr", !!(mon.supports_xr || mon.supports_rayneo))
+            monitorsModel.setProperty(k, "xrBrightnessBadge", String(mon.xr_brightness_badge || (mon.supports_rayneo ? "HW" : "")))
+            monitorsModel.setProperty(k, "supportsSbs", !!(mon.supports_sbs || mon.supports_rayneo))
+            monitorsModel.setProperty(k, "supportsRefreshToggle", !!(mon.supports_refresh_toggle || mon.supports_rayneo))
+            monitorsModel.setProperty(k, "supportsWearSensor", !!(mon.supports_wear_sensor || mon.supports_rayneo))
+            monitorsModel.setProperty(k, "supportsXrVolume", !!mon.supports_xr_volume)
+            monitorsModel.setProperty(k, "supportsXrAudioMode", !!mon.supports_xr_audio_mode)
             if (!recent && !root.monDragActive) {
                 if (mon.brightness !== undefined && mon.brightness >= 0) {
                     monitorsModel.setProperty(k, "brightness", Math.round(Number(mon.brightness)))
@@ -385,6 +401,8 @@ PlasmoidItem {
                 if (mon.sbs_enabled !== undefined) monitorsModel.setProperty(k, "sbsEnabled", !!mon.sbs_enabled)
                 if (mon.refresh_hz !== undefined && mon.refresh_hz > 0) monitorsModel.setProperty(k, "refreshHz", Math.round(Number(mon.refresh_hz)))
                 if (mon.wear_sensor_enabled !== undefined) monitorsModel.setProperty(k, "wearSensorEnabled", !!mon.wear_sensor_enabled)
+                if (mon.volume !== undefined && mon.volume >= 0) monitorsModel.setProperty(k, "volume", Math.round(Number(mon.volume)))
+                if (mon.xr_audio_mode !== undefined) monitorsModel.setProperty(k, "xrAudioMode", Math.round(Number(mon.xr_audio_mode)))
             }
         }
         root.recomputeAllDisplaysAvg()
@@ -706,6 +724,16 @@ PlasmoidItem {
     function sendDisplayWearSensor(monId, enabled) {
         root.monError = ""
         rpcCall("SetMonitorProperty", [String(monId), "wear_sensor", enabled ? 1 : 0], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'wear_sensor' " + (enabled ? 1 : 0))
+    }
+
+    function sendDisplayVolume(monId, pct) {
+        root.monError = ""
+        rpcCall("SetMonitorProperty", [String(monId), "volume", Math.round(pct)], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'volume' " + Math.round(pct))
+    }
+
+    function sendDisplayAudioMode(monId, modeId) {
+        root.monError = ""
+        rpcCall("SetMonitorProperty", [String(monId), "audio_mode", Math.round(modeId)], "SetMonitorProperty ssi " + quoteShellArg(monId) + " 'audio_mode' " + Math.round(modeId))
     }
 
     function sendAmbient(enabled) {
@@ -1832,6 +1860,13 @@ PlasmoidItem {
                         onTriggered: root.sendDisplayBrightness(model.monId, model.brightness)
                     }
 
+                    Timer {
+                        id: xrVolDebounce
+                        interval: 65
+                        repeat: false
+                        onTriggered: root.sendDisplayVolume(model.monId, model.volume)
+                    }
+
                     Kirigami.Separator {
                         Layout.fillWidth: true
                     }
@@ -1859,8 +1894,8 @@ PlasmoidItem {
                             opacity: 0.6
                         }
                         PlasmaComponents.Label {
-                            visible: model.supportsRayneo
-                            text: "HW"
+                            visible: model.supportsXr && model.xrBrightnessBadge.length > 0
+                            text: model.xrBrightnessBadge
                             font.pointSize: Kirigami.Theme.smallFont.pointSize
                             opacity: 0.6
                         }
@@ -1918,18 +1953,20 @@ PlasmoidItem {
                         }
                     }
 
-                    // Conditional RayNeo Air 3s XR controls (2D/SBS, 60/120Hz, Wear Auto-Sleep)
+                    // Capability-gated XR Glasses controls (2D/SBS, 60/120Hz, Volume, Audio Mode, Wear Auto-Sleep)
                     ColumnLayout {
                         Layout.fillWidth: true
-                        visible: model.supportsRayneo
+                        visible: model.supportsXr && (model.supportsSbs || model.supportsRefreshToggle || model.supportsWearSensor || model.supportsXrVolume || model.supportsXrAudioMode)
                         spacing: 4
 
                         RowLayout {
                             Layout.fillWidth: true
+                            visible: model.supportsSbs || model.supportsRefreshToggle
                             spacing: 4
 
                             PlasmaComponents.Button {
                                 Layout.fillWidth: true
+                                visible: model.supportsSbs
                                 text: "2D"
                                 highlighted: !model.sbsEnabled
                                 onClicked: {
@@ -1943,6 +1980,7 @@ PlasmoidItem {
 
                             PlasmaComponents.Button {
                                 Layout.fillWidth: true
+                                visible: model.supportsSbs
                                 text: "3D SBS"
                                 highlighted: model.sbsEnabled
                                 onClicked: {
@@ -1957,6 +1995,7 @@ PlasmoidItem {
 
                             PlasmaComponents.Button {
                                 Layout.fillWidth: true
+                                visible: model.supportsRefreshToggle
                                 text: "60Hz"
                                 highlighted: model.refreshHz <= 60
                                 onClicked: {
@@ -1968,6 +2007,7 @@ PlasmoidItem {
 
                             PlasmaComponents.Button {
                                 Layout.fillWidth: true
+                                visible: model.supportsRefreshToggle
                                 text: "120Hz"
                                 enabled: !model.sbsEnabled
                                 highlighted: model.refreshHz >= 100 && !model.sbsEnabled
@@ -1981,6 +2021,84 @@ PlasmoidItem {
 
                         RowLayout {
                             Layout.fillWidth: true
+                            visible: model.supportsXrVolume
+                            spacing: 6
+                            Kirigami.Icon {
+                                source: "audio-volume-high"
+                                implicitWidth: Kirigami.Units.iconSizes.small
+                                implicitHeight: Kirigami.Units.iconSizes.small
+                                opacity: 0.75
+                            }
+                            PlasmaComponents.Slider {
+                                id: xrVolSlider
+                                Layout.fillWidth: true
+                                from: 0
+                                to: 100
+                                stepSize: 1
+                                onPressedChanged: {
+                                    root.monDragActive = pressed
+                                    if (!pressed && xrVolDebounce.running) {
+                                        xrVolDebounce.stop()
+                                        root.monEditTs[model.monId] = Date.now()
+                                        root.sendDisplayVolume(model.monId, model.volume)
+                                    }
+                                }
+                                Binding {
+                                    target: xrVolSlider
+                                    property: "value"
+                                    value: model.volume
+                                    when: !xrVolSlider.pressed
+                                }
+                                onMoved: {
+                                    var v = Math.round(value)
+                                    root.monEditTs[model.monId] = Date.now()
+                                    monitorsModel.setProperty(index, "volume", v)
+                                    xrVolDebounce.restart()
+                                }
+                            }
+                            PlasmaComponents.Label {
+                                text: model.volume + "%"
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                opacity: 0.75
+                                Layout.preferredWidth: Kirigami.Units.gridUnit * 2.2
+                                horizontalAlignment: Text.AlignRight
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: model.supportsXrAudioMode
+                            spacing: 4
+                            PlasmaComponents.Label {
+                                text: "Audio"
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                opacity: 0.75
+                            }
+                            PlasmaComponents.Button {
+                                Layout.fillWidth: true
+                                text: "Standard"
+                                highlighted: model.xrAudioMode === 0
+                                onClicked: {
+                                    root.monEditTs[model.monId] = Date.now()
+                                    monitorsModel.setProperty(index, "xrAudioMode", 0)
+                                    root.sendDisplayAudioMode(model.monId, 0)
+                                }
+                            }
+                            PlasmaComponents.Button {
+                                Layout.fillWidth: true
+                                text: "Whisper"
+                                highlighted: model.xrAudioMode === 1
+                                onClicked: {
+                                    root.monEditTs[model.monId] = Date.now()
+                                    monitorsModel.setProperty(index, "xrAudioMode", 1)
+                                    root.sendDisplayAudioMode(model.monId, 1)
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: model.supportsWearSensor
                             PlasmaComponents.Label {
                                 text: "Wear Auto-Sleep"
                                 font.pointSize: Kirigami.Theme.smallFont.pointSize

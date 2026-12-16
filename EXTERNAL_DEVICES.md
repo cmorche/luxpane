@@ -110,3 +110,42 @@ LuxPane includes a zero-dependency **OpenRGB TCP SDK v3** client (`openrgb_sdk.p
 2. Open **LuxPane Settings -> PC Hardware & Peripherals RGB (RAM, GPU, Fans, Mice, Microphones)**.
 3. Click **Scan OpenRGB Devices** to verify detected RAM sticks, GPUs, motherboard/case/cooler ARGB fans, mice/mousemats, microphones, headsets, and speakers.
 4. Check **Enable PC Hardware & Peripherals RGB Sync**, choose which hardware categories you want LuxPane to control, adjust the independent brightness scale, and click **Save & Apply Settings**. All enabled categories automatically follow Display RGB, Scenes, Spectrum Fade, Ambient Mode, Lock Auto-Off, and OLED Idle!
+
+---
+
+## 9. XR / AR Smart Glasses (RayNeo, XREAL, VITURE, Rokid)
+
+LuxPane includes a device-agnostic, capability-driven XR glasses backend (`xr_glasses.py` + backwards-compatible `rayneo_hid.py` shim) that automatically exposes only the controls supported by the connected headset inside the per-display widget section and `luxpane-cli xr`.
+
+### Capability Matrix
+
+| Vendor / Family | USB VID:PID | Sysfs DRM EDID Match | Brightness | 2D / 3D SBS | 60 / 120 Hz | Wear Auto-Sleep | Volume / Audio Mode | Power |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **RayNeo Air / GT** (`Air 2/2s/3/3s/3s Pro/4 Pro`, `GT / GT Max`) | `1bbb:af50`, `3941:af50` | `TCL`+`0x03D4` / `SmartGlasses` / `RayNeo` | **HW** HID (`0x09` + `0x0D` commit, 21 steps) | HID (`0x07`/`0x06`) + KScreen | HID (`0x20`/`0x21`) + KScreen | HID (`0x38`) | HID (`0x50` / `0x49` Standard/Whisper) | HID (`0x0E`/`0x0F`) + KScreen fallback |
+| **XREAL Air family** (`Air`, `Air 2`, `Air 2 Pro`, `Air 2 Ultra`) | `3318:0424`, `3318:0428`, `3318:0432`, `3318:0426` | `MRG` / `XREAL` / `Nreal` | **SW** KScreen | HID MCU (`0xFD` + CRC32, cmd `0x0008`) | HID MCU (`0x0008`, 60/120 Hz) | -- | -- | KScreen DP |
+| **VITURE** (`One`, `Pro`, `Luma`, `Beast`) | `35ca:*` | `CVT` + `VITURE` | **SW** KScreen | -- | KScreen mode | -- | -- | KScreen DP |
+| **Rokid** (`Air`, `Max`, `Max 2`) | `04d2:162f` | `LBT` / `Rokid` / `0x4753` | **SW** KScreen | -- | KScreen mode | -- | -- | KScreen DP |
+
+### Sysfs DRM EDID -> KScreen Wayland Connector Matching
+
+Many XR glasses do not expose VESA DDC/CI over DisplayPort AUX, and `kscreen-doctor -j` on KDE Plasma 6 may omit decoded EDID manufacturer/model strings. LuxPane reads raw EDID bytes directly from `/sys/class/drm/card*-*/edid` for every connected DRM output, matches the headset's PNP ID, product code, or ASCII descriptor string to its exact DRM connector (e.g., `DP-3`), and pairs it with `kscreen-doctor` (automatically resolving `WAYLAND_DISPLAY` inside `luxpane.service`).
+
+### Linux udev Rules & CLI Usage
+
+1. Install the multi-vendor `uaccess` rules (`1bbb:af50`, `3941:af50`, `3318:*`, `35ca:*`, `04d2:162f`):
+   ```bash
+   sudo cp udev/70-monitor-rgb.rules /etc/udev/rules.d/70-monitor-rgb.rules
+   sudo udevadm control --reload-rules
+   sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=i2c-dev
+   ```
+2. Control connected XR glasses via the Plasma 6 widget or CLI:
+   ```bash
+   luxpane-cli xr status
+   luxpane-cli xr brightness 50
+   luxpane-cli xr volume 75
+   luxpane-cli xr audio-mode whisper      # or standard
+   luxpane-cli xr sbs on                  # 3D SBS (3840x1080 @ 60 Hz) or off (2D)
+   luxpane-cli xr refresh 120             # 60 or 120 Hz (2D mode)
+   luxpane-cli xr wear-sensor off         # toggle proximity auto-sleep
+   luxpane-cli xr power off               # panel standby / wake
+   ```

@@ -1263,6 +1263,10 @@ class LGRGBService(dbus.service.Object):
                             m["refresh_hz"] = ival
                     elif pname == "wear_sensor":
                         m["wear_sensor_enabled"] = bool(ival)
+                    elif pname == "volume":
+                        m["volume"] = ival
+                    elif pname == "audio_mode":
+                        m["xr_audio_mode"] = ival
 
         if pname == "brightness":
             clamped = max(0, min(100, ival))

@@ -7,8 +7,41 @@ MODE="${1:-auto}"
 
 install_daemon() {
     echo "Installing session D-Bus service (luxpane.service)..."
+    local backend_modules=(
+        "lg_rgb_daemon.py"
+        "lg_rgb.py"
+        "lg_monitor_ddc.py"
+        "gigabyte_m27q.py"
+        "xr_glasses.py"
+        "rayneo_hid.py"
+        "monitor_control.py"
+        "qmk_srgb.py"
+        "laptop_kbd.py"
+        "accessories.py"
+        "philips_hue.py"
+        "tv_control.py"
+        "schedule_solar.py"
+        "ambient_wayland.py"
+        "auto_profiles.py"
+        "oled_care.py"
+        "ha_mqtt_bridge.py"
+        "openrgb_sdk.py"
+        "luxpane_paths.py"
+        "luxpane_cli.py"
+    )
+    local target_dir="${INSTALL_DIR:-${REPO_DIR}}"
+    if [[ "${target_dir}" != "${REPO_DIR}" ]]; then
+        mkdir -p "${target_dir}" "${target_dir}/desktop_ui"
+        for mod in "${backend_modules[@]}"; do
+            if [[ -f "${REPO_DIR}/${mod}" ]]; then
+                cp -f "${REPO_DIR}/${mod}" "${target_dir}/${mod}"
+            fi
+        done
+        cp -rf "${REPO_DIR}/desktop_ui/." "${target_dir}/desktop_ui/"
+    fi
+
     mkdir -p "${SYSTEMD_USER_DIR}"
-    sed "s|__INSTALL_DIR__|${REPO_DIR}|g" \
+    sed "s|__INSTALL_DIR__|${target_dir}|g" \
         "${REPO_DIR}/systemd/luxpane.service.in" \
         > "${SYSTEMD_USER_DIR}/luxpane.service"
     systemctl --user daemon-reload
@@ -16,9 +49,9 @@ install_daemon() {
     systemctl --user restart luxpane.service
 
     mkdir -p "${HOME}/.local/bin"
-    chmod +x "${REPO_DIR}/luxpane_cli.py" "${REPO_DIR}/desktop_ui/luxpane_config_ui.py"
-    ln -sf "${REPO_DIR}/desktop_ui/luxpane_config_ui.py" "${HOME}/.local/bin/luxpane-settings"
-    ln -sf "${REPO_DIR}/luxpane_cli.py" "${HOME}/.local/bin/luxpane-cli"
+    chmod +x "${target_dir}/luxpane_cli.py" "${target_dir}/xr_glasses.py" "${target_dir}/rayneo_hid.py" "${target_dir}/desktop_ui/luxpane_config_ui.py"
+    ln -sf "${target_dir}/desktop_ui/luxpane_config_ui.py" "${HOME}/.local/bin/luxpane-settings"
+    ln -sf "${target_dir}/luxpane_cli.py" "${HOME}/.local/bin/luxpane-cli"
 }
 
 install_kde() {

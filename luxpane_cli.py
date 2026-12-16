@@ -25,16 +25,17 @@ def get_iface() -> dbus.Interface:
     return dbus.Interface(obj, IFACE_NAME)
 
 
-def _find_rayneo_monitor(iface: dbus.Interface) -> dict | None:
+def _find_xr_monitor(iface: dbus.Interface, vendor_filter: str = "") -> dict | None:
     mons = json.loads(str(iface.GetAllMonitorsJson(False)))
     for m in mons:
-        if m.get("backend") == "rayneo_usb" or m.get("supports_rayneo"):
-            return m
+        if m.get("backend") == "xr_glasses" or m.get("supports_xr") or m.get("supports_rayneo"):
+            if not vendor_filter or str(m.get("xr_vendor", "")).lower() == vendor_filter:
+                return m
     return None
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="LuxPane D-Bus CLI (scenes, ambient mode, lock auto-off, accessories, RayNeo XR).")
+    parser = argparse.ArgumentParser(description="LuxPane D-Bus CLI (scenes, ambient mode, lock auto-off, accessories, XR glasses).")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Print current daemon state JSON")
@@ -60,10 +61,11 @@ def main() -> int:
     p_wtv.add_argument("ip", help="TV LAN IP address (e.g. 192.168.68.70)")
     p_wtv.add_argument("--mac", default="", help="Optional MAC address override (AA:BB:CC:DD:EE:FF)")
 
-    p_xr = sub.add_parser("rayneo", help="Control connected RayNeo Air 3s XR glasses")
+    p_xr = sub.add_parser("xr", aliases=["rayneo"], help="Control connected XR glasses (RayNeo / XREAL / VITURE / Rokid)")
+    p_xr.add_argument("--vendor", default="", help="Optional vendor filter (rayneo, xreal, viture, rokid)")
     xr_sub = p_xr.add_subparsers(dest="xr_cmd", required=True)
-    xr_sub.add_parser("status", help="Print RayNeo display state JSON")
-    p_xr_bri = xr_sub.add_parser("brightness", help="Set native hardware brightness (0..100)")
+    xr_sub.add_parser("status", help="Print XR glasses display state JSON")
+    p_xr_bri = xr_sub.add_parser("brightness", help="Set brightness (0..100)")
     p_xr_bri.add_argument("value", type=int)
     p_xr_pwr = xr_sub.add_parser("power", help="Enable or disable glasses DisplayPort output")
     p_xr_pwr.add_argument("state", choices=["on", "off"])
@@ -71,6 +73,10 @@ def main() -> int:
     p_xr_sbs.add_argument("state", choices=["on", "off"])
     p_xr_hz = xr_sub.add_parser("refresh", help="Switch panel refresh rate (60 or 120 Hz)")
     p_xr_hz.add_argument("hz", type=int, choices=[60, 120])
+    p_xr_vol = xr_sub.add_parser("volume", help="Set hardware audio volume (0..100)")
+    p_xr_vol.add_argument("value", type=int)
+    p_xr_am = xr_sub.add_parser("audio-mode", help="Set audio mode (standard, whisper, spatial)")
+    p_xr_am.add_argument("mode", choices=["standard", "whisper", "spatial"])
     p_xr_wear = xr_sub.add_parser("wear-sensor", help="Enable or disable proximity auto-sleep sensor")
     p_xr_wear.add_argument("state", choices=["on", "off"])
 
@@ -126,10 +132,11 @@ def main() -> int:
     if args.cmd == "wake-tv":
         print(str(iface.WakeTV(args.ip, args.mac)))
         return 0
-    if args.cmd == "rayneo":
-        mon = _find_rayneo_monitor(iface)
+    if args.cmd in ("xr", "rayneo"):
+        vfilter = args.vendor.lower() or ("rayneo" if args.cmd == "rayneo" else "")
+        mon = _find_xr_monitor(iface, vendor_filter=vfilter)
         if not mon:
-            print("No connected RayNeo Air glasses found.", file=sys.stderr)
+            print("No connected XR glasses found.", file=sys.stderr)
             return 1
         mid = str(mon["id"])
         if args.xr_cmd == "status":
@@ -143,6 +150,11 @@ def main() -> int:
             err = str(iface.SetMonitorProperty(mid, "sbs", 1 if args.state == "on" else 0))
         elif args.xr_cmd == "refresh":
             err = str(iface.SetMonitorProperty(mid, "refresh_hz", int(args.hz)))
+        elif args.xr_cmd == "volume":
+            err = str(iface.SetMonitorProperty(mid, "volume", max(0, min(100, args.value))))
+        elif args.xr_cmd == "audio-mode":
+            am_map = {"standard": 0, "whisper": 1, "spatial": 2}
+            err = str(iface.SetMonitorProperty(mid, "audio_mode", am_map[args.mode]))
         elif args.xr_cmd == "wear-sensor":
             err = str(iface.SetMonitorProperty(mid, "wear_sensor", 1 if args.state == "on" else 0))
         else:
@@ -150,7 +162,7 @@ def main() -> int:
         if err:
             print(err, file=sys.stderr)
             return 1
-        print(f"RayNeo {args.xr_cmd} updated")
+        print(f"{mon.get('name', 'XR Glasses')}: {args.xr_cmd} updated")
         return 0
     if args.cmd == "accessories":
         print(json.dumps(json.loads(str(iface.GetAccessoriesJson())), indent=2))

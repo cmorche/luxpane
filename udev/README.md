@@ -19,6 +19,6 @@ getfacl /dev/hidraw*
 ## Notes
 
 - Keep the `70-` numeric prefix. On systemd distributions (Fedora, Arch, Ubuntu, Debian, openSUSE), `TAG+="uaccess"` rules must sort lexicographically before `/usr/lib/udev/rules.d/73-seat-late.rules`.
-- RayNeo Air 3s / 3s Pro / 4 Pro XR glasses (`1bbb:af50`) are included for rootless `/dev/hidraw*` hardware brightness, 3D SBS, 120 Hz, and wear-sensor control.
+- Supported XR smart glasses rules included: RayNeo Air / GT (`1bbb:af50`, `3941:af50`), XREAL Air family (`3318:*`), VITURE (`35ca:*`), and Rokid Air / Max (`04d2:162f`).
 - For non-Keychron QMK keyboards, find your keyboard's Vendor ID via `lsusb` and add a matching `KERNEL=="hidraw*", ATTRS{idVendor}=="<vid>", MODE="0660", TAG+="uaccess"` line (or install the upstream `qmk-udev-rules` package).
 - For `ddcutil`, ensure the `i2c-dev` kernel module is loaded (`sudo modprobe i2c-dev`).
