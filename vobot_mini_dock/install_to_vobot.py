@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import base64
 import fcntl
+import glob
 import os
 import select
 import struct
@@ -78,16 +79,49 @@ def _upload_file_chunked(fd: int, remote_path: str, raw_bytes: bytes) -> bool:
     return True
 
 
+def _auto_detect_vobot_port() -> str:
+    """Find the Vobot Mini Dock ESP32-S3 (303a:1001) serial port automatically."""
+    for p in sorted(glob.glob("/dev/serial/by-id/*Espressif*")):
+        if os.path.exists(p):
+            return os.path.realpath(p)
+    for tty_sys in sorted(glob.glob("/sys/class/tty/ttyACM*")):
+        uevent = Path(tty_sys) / "device" / ".." / "uevent"
+        try:
+            txt = uevent.resolve().read_text(encoding="utf-8", errors="ignore").lower()
+            if "303a/1001" in txt or "303a:1001" in txt:
+                return f"/dev/{os.path.basename(tty_sys)}"
+        except OSError:
+            pass
+        # Check parent USB device idVendor/idProduct
+        dev_dir = (Path(tty_sys) / "device").resolve()
+        for parent in (dev_dir, dev_dir.parent):
+            try:
+                vid = (parent / "idVendor").read_text(encoding="utf-8").strip().lower()
+                pid = (parent / "idProduct").read_text(encoding="utf-8").strip().lower()
+                if vid == "303a" and pid == "1001":
+                    return f"/dev/{os.path.basename(tty_sys)}"
+            except OSError:
+                pass
+    return ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Upload LuxPaneRGB app to Vobot Mini Dock over USB-C serial.")
-    parser.add_argument("port", help="Serial port (e.g., /dev/ttyACM1)")
+    parser.add_argument("port", nargs="?", default="", help="Serial port (auto-detected for 303a:1001 if omitted)")
     args = parser.parse_args()
+
+    port = args.port or _auto_detect_vobot_port()
+    if not port:
+        print("Could not find Vobot Mini Dock ESP32-S3 (303a:1001). Specify port explicitly (e.g., /dev/ttyACM0).")
+        return 1
+    if not args.port:
+        print(f"Auto-detected Vobot Mini Dock on {port}")
 
     app_dir = Path(__file__).resolve().parent / "LuxPaneRGB"
     init_bytes = (app_dir / "__init__.py").read_bytes()
     manifest_bytes = (app_dir / "manifest.yml").read_bytes()
 
-    fd = os.open(args.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         attrs = termios.tcgetattr(fd)
         attrs[0] = 0
@@ -109,10 +143,24 @@ def main() -> int:
             print("Could not reach MicroPython >>> prompt. Ensure Developer Mode is ON and power-cycled.")
             return 1
 
-        # Enter MicroPython Raw REPL (Ctrl+A) to avoid interactive auto-indent corruption
-        _write_paced(fd, b"\x01")
-        raw_banner = _read_for(fd, 1.5, b"CTRL-B to exit\r\n>")
-        if b">" not in raw_banner:
+        # Drain any asynchronous background log output (e.g. LVGL buffer logs) before entering Raw REPL
+        _write_paced(fd, b"\x03")
+        time.sleep(0.25)
+        _read_for(fd, 0.35)
+
+        # Enter MicroPython Raw REPL (Ctrl+A) with retry if background logs collide
+        raw_banner = b""
+        entered_raw = False
+        for _ in range(5):
+            _write_paced(fd, b"\x01")
+            raw_banner = _read_for(fd, 1.2, b"CTRL-B to exit\r\n>")
+            if b"CTRL-B to exit" in raw_banner and raw_banner.rstrip().endswith(b">"):
+                entered_raw = True
+                break
+            _write_paced(fd, b"\x03")
+            time.sleep(0.15)
+            _read_for(fd, 0.30)
+        if not entered_raw:
             print("Could not enter MicroPython Raw REPL:", raw_banner[-120:])
             return 1
 
