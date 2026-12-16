@@ -30,8 +30,11 @@ import os
 import select
 import struct
 import sys
+import time
 
-QMK_RAWHID_PREFIX = bytes([0x06, 0x60, 0xFF, 0x09, 0x61])  # Usage Page 0xFF60, Usage 0x61
+QMK_RAWHID_USAGE_PAGE = bytes([0x06, 0x60, 0xFF])  # Usage Page 0xFF60 (QMK Raw HID)
+QMK_RAWHID_USAGE = bytes([0x09, 0x61])             # Usage 0x61 (QMK Raw HID)
+QMK_RAWHID_PREFIX = QMK_RAWHID_USAGE_PAGE + QMK_RAWHID_USAGE
 
 # VIA protocol constants
 VIA_GET_PROTOCOL_VERSION = 0x01
@@ -103,7 +106,9 @@ def discover_qmk_devices() -> list[dict[str, str]]:
         rdesc_path = os.path.join(sys_path, "device", "report_descriptor")
         try:
             with open(rdesc_path, "rb") as f:
-                if f.read(5) != QMK_RAWHID_PREFIX:
+                rdesc = f.read(64)
+                up_idx = rdesc.find(QMK_RAWHID_USAGE_PAGE)
+                if up_idx < 0 or rdesc.find(QMK_RAWHID_USAGE, up_idx, up_idx + 12) < 0:
                     continue
             with open(uevent_path, "r", encoding="utf-8") as f:
                 uevent = f.read()
@@ -146,19 +151,18 @@ def find_qmk_hidraw(vid: str | None = None, pid: str | None = None) -> str:
     raise FileNotFoundError("Could not find any QMK Raw HID keyboard (Usage Page 0xFF60, Usage 0x61).")
 
 
-class QMKKeyboardController:
+class _SingleQMKDevice:
     """
-    Persistent Raw HID controller for a QMK/VIA/Vial/SignalRGB keyboard.
+    Persistent Raw HID controller for a single QMK/VIA/Vial/SignalRGB keyboard.
     Automatically detects which lighting protocol the firmware implements and caches
     the open file descriptor for low-latency updates.
     """
 
-    def __init__(self, dev_path: str | None = None):
-        self._explicit_path = dev_path
-        self.dev_path: str = dev_path or ""
-        self.name: str = "QMK Keyboard"
-        self.vid: str = ""
-        self.pid: str = ""
+    def __init__(self, dev_path: str, name: str = "QMK Keyboard", vid: str = "", pid: str = ""):
+        self.dev_path: str = dev_path
+        self.name: str = name
+        self.vid: str = vid
+        self.pid: str = pid
         self.protocol: str = ""       # 'via_rgb_matrix', 'via_rgblight', 'via_backlight', 'vialrgb', 'signalrgb', 'via_legacy'
         self.via_version: int = 0
         self.srgb_leds: int = 84
@@ -169,24 +173,6 @@ class QMKKeyboardController:
     def open(self) -> None:
         if self._fd is not None:
             return
-        devices = discover_qmk_devices()
-        chosen = None
-        if self._explicit_path:
-            for d in devices:
-                if d["path"] == self._explicit_path:
-                    chosen = d
-                    break
-            if chosen is None:
-                chosen = {"path": self._explicit_path, "name": "QMK Keyboard", "vid": "", "pid": ""}
-        elif devices:
-            chosen = devices[0]
-        else:
-            raise FileNotFoundError("No QMK Raw HID keyboard connected.")
-
-        self.dev_path = chosen["path"]
-        self.name = chosen["name"]
-        self.vid = chosen["vid"]
-        self.pid = chosen["pid"]
         self._fd = os.open(self.dev_path, os.O_RDWR | os.O_NONBLOCK)
         if not self.protocol:
             self._detect_protocol()
@@ -200,7 +186,7 @@ class QMKKeyboardController:
             self._fd = None
         self.protocol = ""
 
-    def __enter__(self) -> "QMKKeyboardController":
+    def __enter__(self) -> "_SingleQMKDevice":
         self.open()
         return self
 
@@ -469,6 +455,144 @@ class QMKKeyboardController:
                 payload.extend((r & 0xFF, g & 0xFF, b & 0xFF))
             self._write_raw(bytes(payload))
             idx += count
+
+
+class QMKKeyboardController:
+    """
+    Multi-device Raw HID controller for QMK/VIA/Vial/SignalRGB keyboards.
+    When `dev_path` is omitted, automatically discovers and broadcasts lighting updates
+    across all connected QMK Raw HID devices (e.g. Framework 16 RGB keyboard + macropad
+    + external Keychron / NuPhy / Glorious / ZSA / Drop / System76 boards).
+    """
+
+    def __init__(self, dev_path: str | None = None):
+        self._explicit_path = dev_path
+        self._devices: dict[str, _SingleQMKDevice] = {}
+        self._last_scan_ts: float = 0.0
+        self.dev_path: str = dev_path or ""
+        self.name: str = "QMK Keyboard"
+        self.vid: str = ""
+        self.pid: str = ""
+        self.protocol: str = ""
+        self.via_version: int = 0
+
+    def _sync_primary_meta(self) -> None:
+        if not self._devices:
+            self.dev_path = self._explicit_path or ""
+            self.name = "QMK Keyboard"
+            self.vid = ""
+            self.pid = ""
+            self.protocol = ""
+            self.via_version = 0
+            return
+        devs = list(self._devices.values())
+        first = devs[0]
+        self.dev_path = first.dev_path
+        self.vid = first.vid
+        self.pid = first.pid
+        self.protocol = first.protocol
+        self.via_version = first.via_version
+        if len(devs) == 1:
+            self.name = first.name
+        elif len(devs) == 2:
+            self.name = f"{devs[0].name} + {devs[1].name}"
+        else:
+            self.name = f"{first.name} (+{len(devs) - 1} more)"
+
+    def open(self, force_scan: bool = False) -> None:
+        now = time.monotonic()
+        if not force_scan and self._devices and (now - self._last_scan_ts) < 2.5:
+            return
+        self._last_scan_ts = now
+
+        if self._explicit_path:
+            discovered = discover_qmk_devices()
+            match = next((d for d in discovered if d["path"] == self._explicit_path), None)
+            if match is None:
+                match = {"path": self._explicit_path, "name": "QMK Keyboard", "vid": "", "pid": ""}
+            targets = [match]
+        else:
+            targets = discover_qmk_devices()
+
+        if not targets:
+            self.close()
+            raise FileNotFoundError("No QMK Raw HID keyboard connected.")
+
+        target_paths = {d["path"] for d in targets}
+        for stale in list(self._devices.keys()):
+            if stale not in target_paths:
+                self._devices.pop(stale).close()
+
+        last_err: Exception | None = None
+        for d in targets:
+            p = d["path"]
+            dev = self._devices.get(p)
+            if dev is None:
+                dev = _SingleQMKDevice(p, name=d["name"], vid=d["vid"], pid=d["pid"])
+            try:
+                dev.open()
+                self._devices[p] = dev
+            except Exception as exc:
+                last_err = exc
+                dev.close()
+                self._devices.pop(p, None)
+
+        self._sync_primary_meta()
+        if not self._devices and last_err is not None:
+            raise last_err
+
+    def close(self) -> None:
+        for dev in list(self._devices.values()):
+            dev.close()
+        self._devices.clear()
+        self._last_scan_ts = 0.0
+        self._sync_primary_meta()
+
+    def __enter__(self) -> "QMKKeyboardController":
+        self.open(force_scan=True)
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    def _broadcast(self, method_name: str, *args, **kwargs) -> None:
+        self.open()
+        last_err: Exception | None = None
+        succeeded = 0
+        for p, dev in list(self._devices.items()):
+            try:
+                getattr(dev, method_name)(*args, **kwargs)
+                succeeded += 1
+            except Exception as exc:
+                last_err = exc
+                dev.close()
+                self._devices.pop(p, None)
+        self._sync_primary_meta()
+        if succeeded == 0 and last_err is not None:
+            raise last_err
+
+    def get_state(self) -> dict:
+        self.open()
+        first = next(iter(self._devices.values()))
+        return first.get_state()
+
+    def save_snapshot(self) -> None:
+        self._broadcast("save_snapshot")
+
+    def restore_snapshot(self) -> None:
+        self._broadcast("restore_snapshot")
+
+    def set_off(self) -> None:
+        self._broadcast("set_off")
+
+    def set_hsv(self, hue_deg: float, sat_0_1: float, val_0_1: float, ensure_solid: bool = True) -> None:
+        self._broadcast("set_hsv", hue_deg, sat_0_1, val_0_1, ensure_solid=ensure_solid)
+
+    def set_effect(self, effect_id: int, speed_0_1: float | None = None) -> None:
+        self._broadcast("set_effect", effect_id, speed_0_1=speed_0_1)
+
+    def save_eeprom(self) -> None:
+        self._broadcast("save_eeprom")
 
 
 def main() -> int:

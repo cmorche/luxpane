@@ -17,6 +17,7 @@ import os
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -687,7 +688,10 @@ class WinSettingsDialog(QWidget):
         save_btn.clicked.connect(self._save)
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.close)
+        web_btn = QPushButton("Webpage (16bit.io)")
+        web_btn.clicked.connect(lambda: webbrowser.open("https://16bit.io/luxpane"))
         bar.addWidget(self._status_lbl, 1)
+        bar.addWidget(web_btn)
         bar.addWidget(save_btn)
         bar.addWidget(close_btn)
         outer.addLayout(bar)

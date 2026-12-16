@@ -1161,7 +1161,14 @@ class LGRGBService(dbus.service.Object):
 
         kbds = qmk_srgb.discover_qmk_devices()
         kbd_present = len(kbds) > 0
-        kbd_name = kbds[0]["name"] if kbd_present else ""
+        if len(kbds) == 1:
+            kbd_name = kbds[0]["name"]
+        elif len(kbds) == 2:
+            kbd_name = f"{kbds[0]['name']} + {kbds[1]['name']}"
+        elif len(kbds) > 2:
+            kbd_name = f"{kbds[0]['name']} (+{len(kbds) - 1} more)"
+        else:
+            kbd_name = ""
         kbd_proto = self._kbd_dev.protocol if self._kbd_dev.protocol else ""
 
         return json.dumps(

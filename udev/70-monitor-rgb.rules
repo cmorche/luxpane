@@ -28,6 +28,33 @@ SUBSYSTEM=="usb", ATTRS{idVendor}=="04d2", ATTRS{idProduct}=="162f", MODE="0660"
 KERNEL=="hidraw*", ATTRS{idVendor}=="3434", MODE="0660", TAG+="uaccess"
 ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="3434", TEST=="power/persist", ATTR{power/persist}="0"
 
+# Framework Laptop 16 QMK / VIA Input Modules (RGB Keyboard 0012, RGB Macropad 0013, Numpad 0014, White Keyboard 0018)
+KERNEL=="hidraw*", ATTRS{idVendor}=="32ac", MODE="0660", TAG+="uaccess"
+
+# Other Major QMK / VIA / Vial Keyboards (Glorious, NuPhy, Wooting, Drop, ZSA, System76, Akko/MonsGeek, Epomaker, Custom QMK)
+KERNEL=="hidraw*", ATTRS{idVendor}=="320f", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="258a", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="19f5", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="31e3", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="3297", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="3384", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="359b", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="3151", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="36b0", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="feed", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="cb10", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="29ea", MODE="0660", TAG+="uaccess"
+
+# Major RGB Gaming Keyboards (for OpenRGB SDK / Direct HID sync: Razer, Corsair, Logitech, SteelSeries, ASUS, HyperX, Ducky)
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1b1c", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="046d", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1038", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="0b05", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="0951", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="04d9", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="3233", MODE="0660", TAG+="uaccess"
+
 # Standard I2C display buses for ddcutil
 KERNEL=="i2c-[0-9]*", SUBSYSTEM=="i2c-dev", MODE="0660", TAG+="uaccess"
 

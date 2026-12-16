@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import webbrowser
 
 import dbus
 from PyQt6.QtCore import pyqtSignal
@@ -729,12 +730,15 @@ class LuxPaneConfigWindow(QWidget):
         bar = QHBoxLayout()
         self._status_lbl = QLabel("")
         self._status_lbl.setProperty("muted", True)
+        web_btn = QPushButton("Webpage (16bit.io)")
+        web_btn.clicked.connect(lambda: webbrowser.open("https://16bit.io/luxpane"))
         self._save_btn = QPushButton("Save && Apply Settings")
         self._save_btn.setObjectName("primaryBtn")
         self._save_btn.clicked.connect(self.save_config)
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.close)
         bar.addWidget(self._status_lbl, 1)
+        bar.addWidget(web_btn)
         bar.addWidget(self._save_btn)
         bar.addWidget(close_btn)
         outer.addLayout(bar)
