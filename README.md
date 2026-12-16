@@ -38,7 +38,7 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
    - **`ddcutil`** (`/dev/i2c-*`) -- batched VESA DDC/CI queries for any standard external monitor.
    - **LG USB HID-I2C** (`043e:9a8a` / `9a39` / `9a40`, Usage Page `0xFF00`) -- tunnels full DDC/CI over USB, bypassing DisplayPort MST hub and Thunderbolt dock limitations.
    - **Gigabyte USB Billboard** (`2109:8883`) -- USB control-transfer OSD/KVM driver for M-series panels (with automatic echo validation for pure Billboard `2109:8884` revisions).
-   - **Device-Agnostic XR / AR Smart Glasses (`xr_glasses.py`)** -- capability-driven backend for **RayNeo Air / GT** (`1bbb:af50`, `3941:af50`: 21-step hardware OLED brightness, panel power, 2D/3D SBS, 60/120 Hz, wear auto-sleep, hardware volume & Standard/Whisper audio mode), **XREAL Air family** (`3318:*`), **VITURE** (`35ca:*`), and **Rokid** (`04d2:162f`), paired with sysfs DRM EDID -> KScreen Wayland connector matching.
+   - **Device-Agnostic XR / AR Smart Glasses (`xr_glasses.py`)** -- capability-driven backend for **RayNeo Air / GT** (`1bbb:af50`, `3941:af50`: 21-step hardware OLED brightness, panel power, one-tap 2D/3D SBS and 60/120 Hz toggles, wear auto-sleep, face-removal automation (see `xr_wear.py`), hardware volume & Standard/Whisper audio mode), **XREAL Air family** (`3318:*`), **VITURE** (`35ca:*`), and **Rokid** (`04d2:162f`), paired with sysfs DRM EDID -> KScreen Wayland connector matching.
    - **KDE `org.kde.ScreenBrightness`**, **GNOME `org.gnome.SettingsDaemon.Power.Screen`**, and **`systemd-logind` / `brightnessctl`** -- seamless Wayland/HDR and internal panel brightness integration across every Linux desktop.
 4. **Philips Hue Zones, Vobot Mini Dock, WLED, Home Assistant & HyperHDR / Hyperion / HyperK (`philips_hue.py`, `accessories.py`, `vobot_mini_dock/`)**
    - Zero-dependency **Philips Hue Bridge** link-button pairing and **CLIP v2 Zone / Room** RGB control (`PUT /clip/v2/resource/grouped_light/<rid>` with Wide RGB D65 CIE `xy` conversion).
@@ -79,6 +79,7 @@ A unified, single-pane Linux desktop lighting and display brightness suite featu
 |-- lg_monitor_ddc.py       # LG USB HID-to-I2C DDC/CI bridge CLI & driver
 |-- gigabyte_m27q.py        # Gigabyte USB Billboard control-transfer CLI & driver
 |-- xr_glasses.py           # Device-agnostic XR glasses driver (RayNeo / XREAL / VITURE / Rokid)
+|-- xr_wear.py              # XR wear detection: fullscreen-on-glasses media pause/resume, audio restore, idle power-off
 |-- rayneo_hid.py           # Backwards-compatible shim delegating to xr_glasses.py
 |-- accessories.py          # Async WLED, Home Assistant REST/MQTT, HyperHDR, and Hue driver
 |-- accessories.example.json# Sample ~/.config/luxpane/accessories.json configuration

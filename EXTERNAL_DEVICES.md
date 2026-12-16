@@ -149,3 +149,17 @@ Many XR glasses do not expose VESA DDC/CI over DisplayPort AUX, and `kscreen-doc
    luxpane-cli xr wear-sensor off         # toggle proximity auto-sleep
    luxpane-cli xr power off               # panel standby / wake
    ```
+
+### XR face-removal automation (RayNeo proximity sensor)
+
+Configure under Settings -> Automation -> XR Glasses Face-Removal Automation (stored in `~/.config/luxpane/state.json` under `xr_wear`).
+
+| Option | Default | Behavior |
+|---|---|---|
+| `pause_fullscreen_media` / `pause_delay_s` | on / 0 s | Pause MPRIS media only when its window is fullscreen on the glasses' output, after the delay. |
+| `resume_media_on_wear` / `resume_delay_s` | on / 3 s | Resume only the players LuxPane paused, after the glasses stay on for the delay. |
+| `restore_previous_audio` | on | If the glasses are the default audio sink, switch back to the previous sink. |
+| `power_off_when_removed` / `power_off_delay_min` | on / 5 min | Power the glasses off after being off-head this long. |
+| `power_on_when_worn` | on | Power back on when worn again (only if LuxPane powered them off). |
+
+The glasses' audio sink is detected from the HDMI/DP ELD monitor name, because the PCM number changes with the GPU port. LuxPane keeps the sink labeled "RayNeo Air 3s" in `~/.config/wireplumber/wireplumber.conf.d/51-rayneo-audio.conf`.
