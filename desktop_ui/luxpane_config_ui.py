@@ -20,7 +20,7 @@ import threading
 import webbrowser
 
 import dbus
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -52,7 +52,7 @@ class LuxPaneConfigWindow(QWidget):
     hue_zones_done = pyqtSignal(object)
     ha_lights_done = pyqtSignal(object)
     openrgb_done = pyqtSignal(object)
-    xr_status_done = pyqtSignal(list, object)
+    xr_status_done = pyqtSignal(list, object, str, str, bool)
     save_done = pyqtSignal(str)
 
     def __init__(self) -> None:
@@ -66,6 +66,8 @@ class LuxPaneConfigWindow(QWidget):
         self._rules: list[dict] = []
         self._discovered: list[dict] = []
         self._hue_zones: list[dict] = []
+        self._xr_prev_sink: str = "Auto-detect"
+        self._xr_poll_busy: bool = False
 
         self._apply_style()
         self._build_ui()
@@ -77,6 +79,11 @@ class LuxPaneConfigWindow(QWidget):
         self.xr_status_done.connect(self._on_xr_status_done)
         self.save_done.connect(self._on_save_done)
         self.load_config()
+
+        self._xr_poll_timer = QTimer(self)
+        self._xr_poll_timer.setInterval(1200)
+        self._xr_poll_timer.timeout.connect(self._poll_xr_status)
+        self._xr_poll_timer.start()
 
     def _iface(self) -> dbus.Interface:
         obj = self._bus.get_object(BUS_NAME, OBJ_PATH)
@@ -1258,13 +1265,9 @@ class LuxPaneConfigWindow(QWidget):
         self._xr_off_min.setValue(float(xw.get("power_off_delay_min", 5.0)))
         self._xr_on_en.setChecked(bool(xw.get("power_on_when_worn", True)))
         worn_st = cfg.get("xr_wear_worn")
-        worn_txt = "Worn" if worn_st is True else ("Off-head" if worn_st is False else "Not detected")
         prev_sink = str(xw.get("previous_audio_sink") or "Auto-detect")
         last_act = str(cfg.get("xr_wear_last_action") or "")
-        st_parts = [f"State: {worn_txt}", f"Fallback audio: {prev_sink}"]
-        if last_act:
-            st_parts.append(f"Last action: {last_act}")
-        self._xr_wear_status.setText("\n".join(st_parts))
+        self._xr_prev_sink = prev_sink
 
         if "xr_devices" in cfg:
             xr_devs = list(cfg.get("xr_devices") or [])
@@ -1275,7 +1278,7 @@ class LuxPaneConfigWindow(QWidget):
                 xr_devs = [m for m in mons if isinstance(m, dict) and m.get("backend") == "xr_glasses"]
             except Exception:
                 xr_devs = []
-        self._update_xr_connection_ui(xr_devs, worn_st)
+        self._update_xr_connection_ui(xr_devs, worn_st, prev_sink, last_act)
 
         hb = cfg.get("ha_bridge") or {}
         self._hab_en.setChecked(bool(hb.get("enabled", False)))
@@ -1752,7 +1755,15 @@ class LuxPaneConfigWindow(QWidget):
         self._refresh_lists()
         self._mark_dirty(f"Added Hue Zone '{z['name']}'")
 
-    def _update_xr_connection_ui(self, xr_devs: list[dict], worn_st: object) -> None:
+    def _update_xr_connection_ui(
+        self,
+        xr_devs: list[dict],
+        worn_st: object,
+        prev_sink: str = "",
+        last_act: str = "",
+    ) -> None:
+        if prev_sink:
+            self._xr_prev_sink = prev_sink
         if xr_devs:
             self._set_pill(self._xr_conn_pill, "ok", f"Connected ({len(xr_devs)})")
             if worn_st is True:
@@ -1780,34 +1791,67 @@ class LuxPaneConfigWindow(QWidget):
                 "and ensure Linux udev rules are installed (see About & Help)."
             )
 
-    def _refresh_xr_status(self) -> None:
-        self._xr_refresh_btn.setEnabled(False)
-        self._status_lbl.setText("Refreshing XR glasses status...")
+        worn_txt = "Worn" if worn_st is True else ("Off-head" if worn_st is False else "Not detected")
+        st_parts = [f"State: {worn_txt}", f"Fallback audio: {self._xr_prev_sink}"]
+        if last_act:
+            st_parts.append(f"Last action: {last_act}")
+        self._xr_wear_status.setText("\n".join(st_parts))
+
+    def _fetch_xr_status_async(self, force_refresh: bool, is_manual: bool) -> None:
+        if self._xr_poll_busy:
+            return
+        self._xr_poll_busy = True
 
         def worker() -> None:
             xr_devs: list[dict] = []
             worn_st: object = None
+            prev_sink = ""
+            last_act = ""
             try:
                 bus = dbus.SessionBus()
                 iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
-                mons = json.loads(str(iface.GetAllMonitorsJson(True)))
-                xr_devs = [m for m in mons if isinstance(m, dict) and m.get("backend") == "xr_glasses"]
+                if force_refresh:
+                    mons = json.loads(str(iface.GetAllMonitorsJson(True)))
+                    xr_devs = [m for m in mons if isinstance(m, dict) and m.get("backend") == "xr_glasses"]
                 cfg = json.loads(str(iface.GetConfigJson()))
                 worn_st = cfg.get("xr_wear_worn")
-                if cfg.get("xr_devices"):
-                    xr_devs = list(cfg["xr_devices"])
+                xw = cfg.get("xr_wear") or {}
+                prev_sink = str(xw.get("previous_audio_sink") or "Auto-detect")
+                last_act = str(cfg.get("xr_wear_last_action") or "")
+                if cfg.get("xr_devices") is not None:
+                    xr_devs = list(cfg.get("xr_devices") or [])
+                elif not force_refresh:
+                    mons = json.loads(str(iface.GetAllMonitorsJson(False)))
+                    xr_devs = [m for m in mons if isinstance(m, dict) and m.get("backend") == "xr_glasses"]
             except Exception:
                 pass
-            self.xr_status_done.emit(xr_devs, worn_st)
+            self.xr_status_done.emit(xr_devs, worn_st, prev_sink, last_act, is_manual)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_xr_status_done(self, xr_devs: list, worn_st: object) -> None:
+    def _poll_xr_status(self) -> None:
+        self._fetch_xr_status_async(force_refresh=False, is_manual=False)
+
+    def _refresh_xr_status(self) -> None:
+        self._xr_refresh_btn.setEnabled(False)
+        self._status_lbl.setText("Refreshing XR glasses status...")
+        self._fetch_xr_status_async(force_refresh=True, is_manual=True)
+
+    def _on_xr_status_done(
+        self,
+        xr_devs: list,
+        worn_st: object,
+        prev_sink: str,
+        last_act: str,
+        is_manual: bool,
+    ) -> None:
+        self._xr_poll_busy = False
         self._xr_refresh_btn.setEnabled(True)
-        self._update_xr_connection_ui(xr_devs, worn_st)
-        self._status_lbl.setText(
-            f"XR Glasses: {len(xr_devs)} connected" if xr_devs else "XR Glasses: Disconnected"
-        )
+        self._update_xr_connection_ui(xr_devs, worn_st, prev_sink, last_act)
+        if is_manual:
+            self._status_lbl.setText(
+                f"XR Glasses: {len(xr_devs)} connected" if xr_devs else "XR Glasses: Disconnected"
+            )
 
     def _scan_openrgb(self) -> None:
         host = self._pc_host.text().strip() or "127.0.0.1"
