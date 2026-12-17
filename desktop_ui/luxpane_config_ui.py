@@ -51,6 +51,7 @@ class LuxPaneConfigWindow(QWidget):
     hue_zones_done = pyqtSignal(object)
     ha_lights_done = pyqtSignal(object)
     openrgb_done = pyqtSignal(object)
+    xr_status_done = pyqtSignal(list, object)
     save_done = pyqtSignal(str)
 
     def __init__(self) -> None:
@@ -71,6 +72,7 @@ class LuxPaneConfigWindow(QWidget):
         self.hue_zones_done.connect(self._on_hue_zones_done)
         self.ha_lights_done.connect(self._on_ha_lights_done)
         self.openrgb_done.connect(self._on_openrgb_done)
+        self.xr_status_done.connect(self._on_xr_status_done)
         self.save_done.connect(self._on_save_done)
         self.load_config()
 
@@ -219,7 +221,9 @@ class LuxPaneConfigWindow(QWidget):
         self._pill_orgb.setToolTip("OpenRGB SDK connection status for PC hardware & peripherals")
         self._pill_hdr = QLabel("Auto-Profiles: Idle")
         self._pill_hdr.setToolTip("Current Per-App, Fullscreen, or HDR Auto-Profile state")
-        for p in (self._pill_daemon, self._pill_ha, self._pill_orgb, self._pill_hdr):
+        self._pill_xr = QLabel("XR Glasses: Disconnected")
+        self._pill_xr.setToolTip("Live connection status of USB-C XR glasses (RayNeo, XREAL, Rokid, VITURE)")
+        for p in (self._pill_daemon, self._pill_ha, self._pill_orgb, self._pill_hdr, self._pill_xr):
             p.setProperty("pill", "off")
             pill_bar.addWidget(p)
         pill_bar.addStretch(1)
@@ -236,7 +240,8 @@ class LuxPaneConfigWindow(QWidget):
             ("General & Schedule", "Keyboard targets, tray scroll behavior, and sunrise/sunset dimming"),
             ("Accessories & Hue", "LAN scan, Home Assistant, WLED, HyperHDR, Vobot, and Philips Hue"),
             ("Smart TVs", "LG webOS and Samsung Tizen TVs used as desktop monitors"),
-            ("Automation & OLED", "Per-app/HDR profiles, OLED idle care, and XR glasses wear detection"),
+            ("XR Glasses", "XR glasses connection status and face-removal wear automation"),
+            ("Automation & OLED", "Per-app/HDR profiles and OLED idle care"),
             ("HA MQTT & PC RGB", "Expose PC to Home Assistant via MQTT and sync OpenRGB PC hardware"),
             ("About & Help", "Quick setup guide, udev permissions, project webpage, and GitHub links"),
         )
@@ -253,10 +258,11 @@ class LuxPaneConfigWindow(QWidget):
         page_gen, lay_gen = self._make_scroll_page()
         page_acc, lay_acc = self._make_scroll_page()
         page_tv, lay_tv = self._make_scroll_page()
+        page_xr, lay_xr = self._make_scroll_page()
         page_auto, lay_auto = self._make_scroll_page()
         page_net, lay_net = self._make_scroll_page()
         page_help, lay_help = self._make_scroll_page()
-        for pg in (page_gen, page_acc, page_tv, page_auto, page_net, page_help):
+        for pg in (page_gen, page_acc, page_tv, page_xr, page_auto, page_net, page_help):
             self._pages.addWidget(pg)
         self._nav.setCurrentRow(0)
         layout = lay_gen
@@ -707,8 +713,29 @@ class LuxPaneConfigWindow(QWidget):
         self._oled_tv_sync.setToolTip("Automatically wake paired TVs when your PC wakes/unlocks and power them off on PC sleep/lock")
         of.addRow("", self._oled_tv_sync)
         layout.addWidget(grp_oled)
+        lay_auto.addStretch(1)
 
-        # ---- 7b. XR Glasses Face-Removal Automation ----
+        # ---- 7b. XR Glasses Connection & Face-Removal Automation ----
+        layout = lay_xr
+        grp_xr_conn = QGroupBox("XR Glasses Connection Status")
+        xcv = QVBoxLayout(grp_xr_conn)
+        xc_top = QHBoxLayout()
+        self._xr_conn_pill = QLabel("Disconnected")
+        self._xr_conn_pill.setProperty("pill", "off")
+        self._xr_conn_pill.setToolTip("Whether supported USB-C XR glasses are currently detected by LuxPane")
+        self._xr_refresh_btn = QPushButton("Refresh Status")
+        self._xr_refresh_btn.setToolTip("Re-probe connected USB-C XR glasses and proximity sensor state")
+        self._xr_refresh_btn.clicked.connect(self._refresh_xr_status)
+        xc_top.addWidget(self._xr_conn_pill)
+        xc_top.addStretch(1)
+        xc_top.addWidget(self._xr_refresh_btn)
+        xcv.addLayout(xc_top)
+        self._xr_conn_detail = QLabel("Checking XR glasses connection...")
+        self._xr_conn_detail.setProperty("muted", True)
+        self._xr_conn_detail.setWordWrap(True)
+        xcv.addWidget(self._xr_conn_detail)
+        layout.addWidget(grp_xr_conn)
+
         grp_xr_wear = QGroupBox("XR Glasses Face-Removal Automation")
         xwf = QFormLayout(grp_xr_wear)
         self._xr_wear_en = QCheckBox("Enable XR proximity wear-off detection")
@@ -760,9 +787,9 @@ class LuxPaneConfigWindow(QWidget):
         self._xr_wear_status = QLabel("Waiting for XR glasses...")
         self._xr_wear_status.setProperty("muted", True)
         self._xr_wear_status.setWordWrap(True)
-        xwf.addRow("Status:", self._xr_wear_status)
+        xwf.addRow("Wear Status:", self._xr_wear_status)
         layout.addWidget(grp_xr_wear)
-        lay_auto.addStretch(1)
+        lay_xr.addStretch(1)
 
         # ---- 8. Home Assistant Bi-Directional MQTT Discovery ----
         layout = lay_net
@@ -1220,6 +1247,17 @@ class LuxPaneConfigWindow(QWidget):
         if last_act:
             st_parts.append(f"Last action: {last_act}")
         self._xr_wear_status.setText(" | ".join(st_parts))
+
+        if "xr_devices" in cfg:
+            xr_devs = list(cfg.get("xr_devices") or [])
+        else:
+            xr_devs = []
+            try:
+                mons = json.loads(str(self._iface().GetAllMonitorsJson(False)))
+                xr_devs = [m for m in mons if isinstance(m, dict) and m.get("backend") == "xr_glasses"]
+            except Exception:
+                xr_devs = []
+        self._update_xr_connection_ui(xr_devs, worn_st)
 
         hb = cfg.get("ha_bridge") or {}
         self._hab_en.setChecked(bool(hb.get("enabled", False)))
@@ -1695,6 +1733,63 @@ class LuxPaneConfigWindow(QWidget):
         )
         self._refresh_lists()
         self._mark_dirty(f"Added Hue Zone '{z['name']}'")
+
+    def _update_xr_connection_ui(self, xr_devs: list[dict], worn_st: object) -> None:
+        if xr_devs:
+            self._set_pill(self._xr_conn_pill, "ok", f"Connected ({len(xr_devs)})")
+            if worn_st is True:
+                self._set_pill(self._pill_xr, "ok", "XR Glasses: Worn")
+            elif worn_st is False:
+                self._set_pill(self._pill_xr, "ok", "XR Glasses: Off-head")
+            else:
+                self._set_pill(self._pill_xr, "ok", "XR Glasses: Connected")
+            lines = []
+            for d in xr_devs:
+                parts = [str(d.get("name") or d.get("id") or "XR Glasses")]
+                if d.get("connector"):
+                    parts.append(f"Display: {d['connector']}")
+                if isinstance(d.get("brightness"), (int, float)) and int(d["brightness"]) >= 0:
+                    parts.append(f"Brightness: {int(d['brightness'])}%")
+                if "power" in d:
+                    parts.append("Power: On" if d.get("power") else "Power: Off")
+                lines.append(" | ".join(parts))
+            self._xr_conn_detail.setText("\n".join(lines))
+        else:
+            self._set_pill(self._xr_conn_pill, "off", "Disconnected")
+            self._set_pill(self._pill_xr, "off", "XR Glasses: Disconnected")
+            self._xr_conn_detail.setText(
+                "No XR glasses detected. Connect supported USB-C XR glasses (RayNeo Air 3s, XREAL, Rokid, VITURE) "
+                "and ensure Linux udev rules are installed (see About & Help)."
+            )
+
+    def _refresh_xr_status(self) -> None:
+        self._xr_refresh_btn.setEnabled(False)
+        self._status_lbl.setText("Refreshing XR glasses status...")
+
+        def worker() -> None:
+            xr_devs: list[dict] = []
+            worn_st: object = None
+            try:
+                bus = dbus.SessionBus()
+                iface = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE_NAME)
+                mons = json.loads(str(iface.GetAllMonitorsJson(True)))
+                xr_devs = [m for m in mons if isinstance(m, dict) and m.get("backend") == "xr_glasses"]
+                cfg = json.loads(str(iface.GetConfigJson()))
+                worn_st = cfg.get("xr_wear_worn")
+                if cfg.get("xr_devices"):
+                    xr_devs = list(cfg["xr_devices"])
+            except Exception:
+                pass
+            self.xr_status_done.emit(xr_devs, worn_st)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_xr_status_done(self, xr_devs: list, worn_st: object) -> None:
+        self._xr_refresh_btn.setEnabled(True)
+        self._update_xr_connection_ui(xr_devs, worn_st)
+        self._status_lbl.setText(
+            f"XR Glasses: {len(xr_devs)} connected" if xr_devs else "XR Glasses: Disconnected"
+        )
 
     def _scan_openrgb(self) -> None:
         host = self._pc_host.text().strip() or "127.0.0.1"

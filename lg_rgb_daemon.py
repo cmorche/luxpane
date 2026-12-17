@@ -1694,6 +1694,8 @@ class LGRGBService(dbus.service.Object):
     @dbus.service.method(IFACE_NAME, in_signature="", out_signature="s")
     def GetConfigJson(self) -> str:
         ev = schedule_solar.evaluate_schedule(self.schedule)
+        with self._monitors_lock:
+            xr_devs = [dict(m) for m in self._monitors_cache if m.get("backend") == "xr_glasses"]
         return json.dumps(
             {
                 "kbd_target": self.kbd_target,
@@ -1719,6 +1721,8 @@ class LGRGBService(dbus.service.Object):
                 "pc_rgb_connected": self._pc_rgb.connected,
                 "pc_rgb_devices": self._pc_rgb.list_devices(),
                 "pc_rgb_error": self._pc_rgb.last_error,
+                "xr_connected": bool(xr_devs),
+                "xr_devices": xr_devs,
                 "xr_wear": self._xr_wear.config,
                 "xr_wear_worn": self._xr_wear.is_worn,
                 "xr_wear_last_action": self._xr_wear.last_action_summary,
