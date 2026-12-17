@@ -1830,7 +1830,18 @@ class LuxPaneConfigWindow(QWidget):
         threading.Thread(target=worker, daemon=True).start()
 
     def _poll_xr_status(self) -> None:
+        if not self.isVisible() or self.isMinimized():
+            return
         self._fetch_xr_status_async(force_refresh=False, is_manual=False)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._xr_poll_timer.isActive():
+            self._xr_poll_timer.start()
+
+    def closeEvent(self, event) -> None:
+        self._xr_poll_timer.stop()
+        super().closeEvent(event)
 
     def _refresh_xr_status(self) -> None:
         self._xr_refresh_btn.setEnabled(False)
