@@ -114,6 +114,18 @@ class LuxPaneConfigWindow(QWidget):
                 padding: 6px 12px;
             }
             QPushButton:hover { border-color: #88c0d0; }
+            QPushButton:disabled {
+                background-color: #1a1e28;
+                color: #6b7280;
+                border-color: #262c3a;
+            }
+            QToolTip {
+                background-color: #1f2430;
+                color: #e5e9f0;
+                border: 1px solid #88c0d0;
+                padding: 5px 8px;
+                border-radius: 5px;
+            }
             QPushButton#primaryBtn {
                 background-color: #2563eb;
                 border-color: #3b82f6;
@@ -200,9 +212,13 @@ class LuxPaneConfigWindow(QWidget):
         pill_bar = QHBoxLayout()
         pill_bar.setSpacing(8)
         self._pill_daemon = QLabel("Daemon: Checking...")
+        self._pill_daemon.setToolTip("Connection status to the background luxpane.service D-Bus daemon")
         self._pill_ha = QLabel("HA MQTT: Disabled")
+        self._pill_ha.setToolTip("Home Assistant two-way MQTT Discovery bridge status")
         self._pill_orgb = QLabel("OpenRGB: Disabled")
+        self._pill_orgb.setToolTip("OpenRGB SDK connection status for PC hardware & peripherals")
         self._pill_hdr = QLabel("Auto-Profiles: Idle")
+        self._pill_hdr.setToolTip("Current Per-App, Fullscreen, or HDR Auto-Profile state")
         for p in (self._pill_daemon, self._pill_ha, self._pill_orgb, self._pill_hdr):
             p.setProperty("pill", "off")
             pill_bar.addWidget(p)
@@ -216,14 +232,17 @@ class LuxPaneConfigWindow(QWidget):
         self._nav = QListWidget()
         self._nav.setObjectName("navSidebar")
         self._nav.setFixedWidth(185)
-        for title in (
-            "General & Schedule",
-            "Accessories & Hue",
-            "Smart TVs",
-            "Automation & OLED",
-            "HA MQTT & PC RGB",
-        ):
+        nav_items = (
+            ("General & Schedule", "Keyboard targets, tray scroll behavior, and sunrise/sunset dimming"),
+            ("Accessories & Hue", "LAN scan, Home Assistant, WLED, HyperHDR, Vobot, and Philips Hue"),
+            ("Smart TVs", "LG webOS and Samsung Tizen TVs used as desktop monitors"),
+            ("Automation & OLED", "Per-app/HDR profiles, OLED idle care, and XR glasses wear detection"),
+            ("HA MQTT & PC RGB", "Expose PC to Home Assistant via MQTT and sync OpenRGB PC hardware"),
+            ("About & Help", "Quick setup guide, udev permissions, project webpage, and GitHub links"),
+        )
+        for title, tip in nav_items:
             self._nav.addItem(title)
+            self._nav.item(self._nav.count() - 1).setToolTip(tip)
 
         self._pages = QStackedWidget()
         self._nav.currentRowChanged.connect(self._pages.setCurrentIndex)
@@ -236,7 +255,8 @@ class LuxPaneConfigWindow(QWidget):
         page_tv, lay_tv = self._make_scroll_page()
         page_auto, lay_auto = self._make_scroll_page()
         page_net, lay_net = self._make_scroll_page()
-        for pg in (page_gen, page_acc, page_tv, page_auto, page_net):
+        page_help, lay_help = self._make_scroll_page()
+        for pg in (page_gen, page_acc, page_tv, page_auto, page_net, page_help):
             self._pages.addWidget(pg)
         self._nav.setCurrentRow(0)
         layout = lay_gen
@@ -248,32 +268,39 @@ class LuxPaneConfigWindow(QWidget):
         self._kbd_target.addItem("External QMK Keyboard Only", "external")
         self._kbd_target.addItem("Internal Laptop Keyboard (Lid Open Only)", "internal")
         self._kbd_target.addItem("Both External & Internal (Lid Open Only)", "both")
+        self._kbd_target.setToolTip("Choose which keyboard backlights LuxPane controls when changing scenes or colors")
         fg.addRow("Keyboard Lighting Target:", self._kbd_target)
 
         self._lid_lbl = QLabel("Checking lid status...")
         self._lid_lbl.setProperty("muted", True)
+        self._lid_lbl.setToolTip("Live laptop lid state and internal keyboard backlight availability")
         fg.addRow("Laptop Lid / Backlight:", self._lid_lbl)
 
         self._lock_auto = QCheckBox("Auto-Off LEDs on Screen Lock (restore on unlock)")
+        self._lock_auto.setToolTip("Turn off monitor, keyboard, and accessory LEDs when your desktop locks, and restore them on unlock")
         fg.addRow("", self._lock_auto)
 
         self._scroll_target = QComboBox()
         self._scroll_target.addItem("All Active Monitors (Default)", "all")
         self._scroll_target.addItem("Monitor Containing Scrolled Widget Only", "widget_screen")
+        self._scroll_target.setToolTip("Choose whether scrolling on the panel icon adjusts all monitors or only the monitor holding that panel")
         fg.addRow("Tray Scroll Brightness Target:", self._scroll_target)
 
         self._scroll_rev = QCheckBox("Reverse tray scroll brightness direction")
+        self._scroll_rev.setToolTip("Invert scroll-up/scroll-down brightness direction on the tray/panel widget")
         fg.addRow("", self._scroll_rev)
 
         self._ambient_fps = QSpinBox()
         self._ambient_fps.setRange(4, 30)
         self._ambient_fps.setSuffix(" fps")
+        self._ambient_fps.setToolTip("Screen-sampling rate for Ambient lighting mode (higher is smoother, lower uses less CPU)")
         fg.addRow("Ambient Mode Capture Rate:", self._ambient_fps)
 
         self._resume_ms = QSpinBox()
         self._resume_ms.setRange(300, 10000)
         self._resume_ms.setSingleStep(100)
         self._resume_ms.setSuffix(" ms")
+        self._resume_ms.setToolTip("Delay after waking from sleep before re-initializing USB HID monitors and keyboards")
         fg.addRow("Sleep/Resume USB Delay:", self._resume_ms)
         layout.addWidget(grp_gen)
 
@@ -281,20 +308,24 @@ class LuxPaneConfigWindow(QWidget):
         grp_sched = QGroupBox("Display Brightness Schedule (Sunrise/Sunset or Custom)")
         fs = QFormLayout(grp_sched)
         self._sched_en = QCheckBox("Enable automatic display dimming schedule")
+        self._sched_en.setToolTip("Smoothly transition monitor brightness between daytime and nighttime levels")
         fs.addRow("", self._sched_en)
 
         self._sched_mode = QComboBox()
         self._sched_mode.addItem("Sunrise / Sunset (Local Solar)", "solar")
         self._sched_mode.addItem("Custom Times (HH:MM)", "custom")
+        self._sched_mode.setToolTip("Calculate sunrise/sunset from coordinates or use fixed 24-hour HH:MM times")
         self._sched_mode.currentIndexChanged.connect(self._update_sched_fields)
         fs.addRow("Schedule Mode:", self._sched_mode)
 
         self._lat = QDoubleSpinBox()
         self._lat.setRange(-90.0, 90.0)
         self._lat.setDecimals(4)
+        self._lat.setToolTip("Geographic latitude in decimal degrees for solar sunrise/sunset calculation")
         self._lon = QDoubleSpinBox()
         self._lon.setRange(-180.0, 180.0)
         self._lon.setDecimals(4)
+        self._lon.setToolTip("Geographic longitude in decimal degrees for solar sunrise/sunset calculation")
         coord_row = QHBoxLayout()
         coord_row.addWidget(QLabel("Lat:"))
         coord_row.addWidget(self._lat)
@@ -305,7 +336,9 @@ class LuxPaneConfigWindow(QWidget):
         fs.addRow("Coordinates:", self._coord_w)
 
         self._day_time = QLineEdit("07:00")
+        self._day_time.setToolTip("24-hour time (HH:MM) to begin ramping up to daytime brightness")
         self._night_time = QLineEdit("21:00")
+        self._night_time.setToolTip("24-hour time (HH:MM) to begin ramping down to nighttime brightness")
         time_row = QHBoxLayout()
         time_row.addWidget(QLabel("Day:"))
         time_row.addWidget(self._day_time)
@@ -318,9 +351,11 @@ class LuxPaneConfigWindow(QWidget):
         self._day_bri = QSpinBox()
         self._day_bri.setRange(0, 100)
         self._day_bri.setSuffix("%")
+        self._day_bri.setToolTip("Target display brightness during daytime hours")
         self._night_bri = QSpinBox()
         self._night_bri.setRange(0, 100)
         self._night_bri.setSuffix("%")
+        self._night_bri.setToolTip("Target display brightness during nighttime hours")
         bri_row = QHBoxLayout()
         bri_row.addWidget(QLabel("Day:"))
         bri_row.addWidget(self._day_bri)
@@ -331,9 +366,11 @@ class LuxPaneConfigWindow(QWidget):
         self._ramp_min = QSpinBox()
         self._ramp_min.setRange(1, 180)
         self._ramp_min.setSuffix(" min")
+        self._ramp_min.setToolTip("Duration in minutes for smooth brightness transitions between day and night")
         fs.addRow("Transition Ramp:", self._ramp_min)
 
         self._warm_rgb = QCheckBox("Shift RGB lighting to warm amber at night")
+        self._warm_rgb.setToolTip("Automatically warm up desk/keyboard RGB colors during the night schedule window")
         fs.addRow("", self._warm_rgb)
 
         self._sched_summary = QLabel("")
@@ -346,10 +383,16 @@ class LuxPaneConfigWindow(QWidget):
         layout = lay_acc
         grp_lan = QGroupBox("Local && LAN Auto-Discovery (HyperHDR / Hyperion / WLED / HA / Smart TVs)")
         lv = QVBoxLayout(grp_lan)
+        lan_hint = QLabel("Scan your network to find supported lights and TVs. Devices already in your config are marked [ALREADY ADDED].")
+        lan_hint.setProperty("muted", True)
+        lan_hint.setWordWrap(True)
+        lv.addWidget(lan_hint)
         scan_bar = QHBoxLayout()
         self._scan_btn = QPushButton("Scan Localhost && LAN")
+        self._scan_btn.setToolTip("Probe localhost and your local subnet for WLED, HyperHDR/Hyperion, Home Assistant, Hue, and Smart TVs")
         self._scan_btn.clicked.connect(self._start_lan_scan)
         self._add_disc_btn = QPushButton("Add Selected Device")
+        self._add_disc_btn.setToolTip("Add the highlighted discovered device to your Accessories or Smart TVs list")
         self._add_disc_btn.clicked.connect(self._add_discovered_device)
         scan_bar.addWidget(self._scan_btn)
         scan_bar.addWidget(self._add_disc_btn)
@@ -357,69 +400,103 @@ class LuxPaneConfigWindow(QWidget):
         lv.addLayout(scan_bar)
         self._disc_list = QListWidget()
         self._disc_list.setMaximumHeight(110)
+        self._disc_list.setToolTip("Discovered LAN devices -- select one and click Add Selected Device")
         lv.addWidget(self._disc_list)
         layout.addWidget(grp_lan)
 
         # ---- 4. Home Assistant / MQTT / WLED / HyperHDR Accessories ----
-        grp_acc = QGroupBox("Home Assistant, MQTT, WLED && HyperHDR / Hyperion Accessories")
+        grp_acc = QGroupBox("External Lighting Accessories (Home Assistant, WLED, HyperHDR, Vobot)")
         av = QVBoxLayout(grp_acc)
+        acc_hint = QLabel("1. Pick an accessory type below (only relevant fields are shown)  ->  2. Click Add Accessory  ->  3. Click Save && Apply.")
+        acc_hint.setProperty("muted", True)
+        acc_hint.setWordWrap(True)
+        av.addWidget(acc_hint)
+        self._acc_count_lbl = QLabel("No accessories configured yet.")
+        self._acc_count_lbl.setProperty("muted", True)
+        av.addWidget(self._acc_count_lbl)
         self._acc_list = QListWidget()
-        self._acc_list.setMaximumHeight(110)
+        self._acc_list.setMaximumHeight(115)
+        self._acc_list.setToolTip("Configured accessories. Click an item to edit, enable/disable, or remove it.")
         self._acc_list.currentRowChanged.connect(self._on_accessory_selected)
         av.addWidget(self._acc_list)
 
+        self._acc_mode_lbl = QLabel("Mode: Adding new accessory")
+        self._acc_mode_lbl.setProperty("muted", True)
+        av.addWidget(self._acc_mode_lbl)
+
         af = QFormLayout()
+        self._acc_form = af
         self._acc_type = QComboBox()
-        self._acc_type.addItem("Home Assistant REST", "homeassistant_rest")
-        self._acc_type.addItem("Home Assistant / ESPHome MQTT", "homeassistant_mqtt")
-        self._acc_type.addItem("WLED (ESP8266/ESP32)", "wled")
+        self._acc_type.addItem("Home Assistant REST (Control HA Lights)", "homeassistant_rest")
+        self._acc_type.addItem("Home Assistant / ESPHome MQTT Light", "homeassistant_mqtt")
+        self._acc_type.addItem("WLED (ESP8266/ESP32 Wi-Fi Strip)", "wled")
         self._acc_type.addItem("HyperHDR / Hyperion / HyperK", "hyperhdr")
         self._acc_type.addItem("Vobot Mini Dock (UDP :19520)", "vobot_mini_dock")
+        self._acc_type.setToolTip("Select the protocol/device type; irrelevant fields are hidden automatically")
+        self._acc_type.currentIndexChanged.connect(self._update_acc_fields)
         af.addRow("Type:", self._acc_type)
         self._acc_name = QLineEdit()
         self._acc_name.setPlaceholderText("Desk Lamp / HyperHDR / WLED Strip")
+        self._acc_name.setToolTip("Friendly display name shown in the LuxPane tray menu and lists")
         af.addRow("Name:", self._acc_name)
         self._acc_host = QLineEdit()
-        self._acc_host.setPlaceholderText("192.168.1.50 or http://homeassistant.local:8123")
+        self._acc_host.setPlaceholderText("http://homeassistant.local:8123 or 192.168.1.50")
+        self._acc_host.setToolTip("Device IP address, hostname, or full http(s):// URL")
         af.addRow("Host / URL:", self._acc_host)
         self._acc_port = QSpinBox()
         self._acc_port.setRange(1, 65535)
         self._acc_port.setValue(8090)
-        af.addRow("Port (MQTT/HyperHDR):", self._acc_port)
+        self._acc_port.setToolTip("Network port (1883 for MQTT, 8090 for HyperHDR/Hyperion)")
+        af.addRow("Port:", self._acc_port)
         self._acc_entity = QLineEdit()
         self._acc_entity.setPlaceholderText("light.desk_lamp or homeassistant/light/desk/set")
-        af.addRow("Entity ID / MQTT Topic:", self._acc_entity)
+        self._acc_entity.setToolTip("Home Assistant entity ID (e.g. light.desk_lamp) or MQTT command topic")
+        af.addRow("Entity ID / Topic:", self._acc_entity)
         self._acc_token = QLineEdit()
         self._acc_token.setEchoMode(QLineEdit.EchoMode.Password)
         self._acc_token.setPlaceholderText("HA Long-Lived Token / MQTT Password / Hyperion Token")
+        self._acc_token.setToolTip("Authentication token or password (stored locally in LuxPane config)")
         af.addRow("Token / Password:", self._acc_token)
         self._ha_picker = QComboBox()
+        self._ha_picker.setToolTip("Pick a discovered Home Assistant light.* entity to auto-fill Name and Entity ID")
         self._ha_picker.currentIndexChanged.connect(self._on_ha_light_picked)
         ha_fetch_btn = QPushButton("Fetch HA Lights")
         ha_fetch_btn.setToolTip("Test Home Assistant URL + Token and list all light.* entities")
         ha_fetch_btn.clicked.connect(self._fetch_ha_lights)
         ha_row = QHBoxLayout()
+        ha_row.setContentsMargins(0, 0, 0, 0)
         ha_row.addWidget(ha_fetch_btn)
         ha_row.addWidget(self._ha_picker, 1)
-        af.addRow("HA Quick Picker:", ha_row)
+        self._ha_row_w = QWidget()
+        self._ha_row_w.setLayout(ha_row)
+        af.addRow("HA Quick Picker:", self._ha_row_w)
         self._acc_user = QLineEdit()
         self._acc_user.setPlaceholderText("MQTT username (optional)")
+        self._acc_user.setToolTip("Optional MQTT broker username")
         af.addRow("Username (MQTT):", self._acc_user)
         av.addLayout(af)
 
         ab = QHBoxLayout()
         add_acc_btn = QPushButton("Add Accessory")
+        add_acc_btn.setToolTip("Add the form values as a new accessory (remember to click Save & Apply)")
         add_acc_btn.clicked.connect(self._add_accessory)
-        upd_acc_btn = QPushButton("Update Selected")
-        upd_acc_btn.clicked.connect(self._update_accessory)
-        tog_acc_btn = QPushButton("Enable / Disable")
-        tog_acc_btn.clicked.connect(self._toggle_accessory_enabled)
-        rm_acc_btn = QPushButton("Remove Selected")
-        rm_acc_btn.clicked.connect(self._remove_accessory)
+        self._upd_acc_btn = QPushButton("Update Selected")
+        self._upd_acc_btn.setToolTip("Save edits from the form back to the currently selected accessory")
+        self._upd_acc_btn.clicked.connect(self._update_accessory)
+        self._tog_acc_btn = QPushButton("Enable / Disable")
+        self._tog_acc_btn.setToolTip("Toggle whether the selected accessory is active without deleting it")
+        self._tog_acc_btn.clicked.connect(self._toggle_accessory_enabled)
+        self._rm_acc_btn = QPushButton("Remove Selected")
+        self._rm_acc_btn.setToolTip("Delete the selected accessory from your configuration")
+        self._rm_acc_btn.clicked.connect(self._remove_accessory)
+        self._new_acc_btn = QPushButton("Clear / New")
+        self._new_acc_btn.setToolTip("Clear selection and reset the form to add a brand-new accessory")
+        self._new_acc_btn.clicked.connect(self._clear_accessory_form)
         ab.addWidget(add_acc_btn)
-        ab.addWidget(upd_acc_btn)
-        ab.addWidget(tog_acc_btn)
-        ab.addWidget(rm_acc_btn)
+        ab.addWidget(self._upd_acc_btn)
+        ab.addWidget(self._tog_acc_btn)
+        ab.addWidget(self._rm_acc_btn)
+        ab.addWidget(self._new_acc_btn)
         ab.addStretch(1)
         av.addLayout(ab)
         layout.addWidget(grp_acc)
@@ -427,14 +504,21 @@ class LuxPaneConfigWindow(QWidget):
         # ---- 4b. Philips Hue Bridge & Zones ----
         grp_hue = QGroupBox("Philips Hue Bridge && Zone Control (CLIP v2)")
         hf = QFormLayout(grp_hue)
+        hue_hint = QLabel("1. Enter Bridge IP (or Scan LAN above)  ->  2. Press Bridge link button && click Pair  ->  3. Load Zones && Add Hue Zone.")
+        hue_hint.setProperty("muted", True)
+        hue_hint.setWordWrap(True)
+        hf.addRow("", hue_hint)
         self._hue_ip = QLineEdit()
         self._hue_ip.setPlaceholderText("192.168.1.40 (or use Scan LAN above)")
+        self._hue_ip.setToolTip("Local IP address of your Philips Hue Bridge")
         hf.addRow("Hue Bridge IP:", self._hue_ip)
 
         hue_btn_row = QHBoxLayout()
         pair_hue_btn = QPushButton("Pair Bridge (Press Link Button First)")
+        pair_hue_btn.setToolTip("Press the physical round button on your Hue Bridge, then click within 30 seconds to pair")
         pair_hue_btn.clicked.connect(self._pair_hue)
         load_zones_btn = QPushButton("Load Zones / Rooms")
+        load_zones_btn.setToolTip("Fetch Rooms and Entertainment/Lighting Zones from the paired Hue Bridge")
         load_zones_btn.clicked.connect(self._load_hue_zones)
         hue_btn_row.addWidget(pair_hue_btn)
         hue_btn_row.addWidget(load_zones_btn)
@@ -442,7 +526,9 @@ class LuxPaneConfigWindow(QWidget):
         hf.addRow("", hue_btn_row)
 
         self._hue_zone_combo = QComboBox()
+        self._hue_zone_combo.setToolTip("Select a Hue Room or Zone to control from LuxPane")
         add_hue_btn = QPushButton("Add Hue Zone")
+        add_hue_btn.setToolTip("Add the selected Hue Room/Zone to your Accessories list above")
         add_hue_btn.clicked.connect(self._add_hue_zone)
         zone_row = QHBoxLayout()
         zone_row.addWidget(self._hue_zone_combo, 1)
@@ -455,8 +541,16 @@ class LuxPaneConfigWindow(QWidget):
         layout = lay_tv
         grp_tv = QGroupBox("Smart TVs Connected as Monitors (LG webOS SSAP / Samsung Tizen)")
         tvv = QVBoxLayout(grp_tv)
+        tv_hint = QLabel("1. Enter TV IP && click Pair TV (accept prompt on TV)  ->  2. Click Add TV  ->  3. Click Save && Apply.")
+        tv_hint.setProperty("muted", True)
+        tv_hint.setWordWrap(True)
+        tvv.addWidget(tv_hint)
+        self._tv_count_lbl = QLabel("No Smart TVs configured yet.")
+        self._tv_count_lbl.setProperty("muted", True)
+        tvv.addWidget(self._tv_count_lbl)
         self._tv_list = QListWidget()
-        self._tv_list.setMaximumHeight(90)
+        self._tv_list.setMaximumHeight(95)
+        self._tv_list.setToolTip("Configured Smart TVs. Select one to wake, pair, open service menu, enable/disable, or remove.")
         self._tv_list.currentRowChanged.connect(self._on_tv_selected)
         tvv.addWidget(self._tv_list)
 
@@ -464,19 +558,24 @@ class LuxPaneConfigWindow(QWidget):
         self._tv_type = QComboBox()
         self._tv_type.addItem("LG webOS TV (LG Connect Apps / SSAP)", "lg_webos")
         self._tv_type.addItem("Samsung Smart TV (Tizen WebSocket)", "samsung_tizen")
+        self._tv_type.setToolTip("Select your TV's network control protocol")
         tf.addRow("TV Platform:", self._tv_type)
         self._tv_name = QLineEdit()
         self._tv_name.setPlaceholderText("LG OLED C3 / Samsung S90C")
+        self._tv_name.setToolTip("Friendly display name shown in the LuxPane tray menu")
         tf.addRow("Display Name:", self._tv_name)
         self._tv_ip = QLineEdit()
         self._tv_ip.setPlaceholderText("192.168.1.80")
+        self._tv_ip.setToolTip("Static/DHCP LAN IP address of the Smart TV")
         tf.addRow("TV LAN IP:", self._tv_ip)
         tvv.addLayout(tf)
 
         tb = QHBoxLayout()
         add_tv_btn = QPushButton("Add TV")
+        add_tv_btn.setToolTip("Add this TV to your configured Smart TVs list")
         add_tv_btn.clicked.connect(self._add_tv)
         pair_tv_btn = QPushButton("Pair TV (Accept on Screen)")
+        pair_tv_btn.setToolTip("Send pairing request to the TV; accept the on-screen prompt with your TV remote")
         pair_tv_btn.clicked.connect(self._pair_tv)
         wake_tv_btn = QPushButton("Wake TV (WoL)")
         wake_tv_btn.setToolTip("Send Wake-on-LAN magic packet to the TV's MAC address (resolved from IP/ARP)")
@@ -484,13 +583,18 @@ class LuxPaneConfigWindow(QWidget):
         svc_tv_btn = QPushButton("Open LG Service Menu")
         svc_tv_btn.setToolTip("Open LG webOS InStart Service Menu over LAN via SSAP (default PIN: 0413)")
         svc_tv_btn.clicked.connect(self._open_lg_service_menu)
-        rm_tv_btn = QPushButton("Remove Selected")
-        rm_tv_btn.clicked.connect(self._remove_tv)
+        self._tog_tv_btn = QPushButton("Enable / Disable")
+        self._tog_tv_btn.setToolTip("Toggle whether the selected Smart TV is active without removing its pairing")
+        self._tog_tv_btn.clicked.connect(self._toggle_tv_enabled)
+        self._rm_tv_btn = QPushButton("Remove Selected")
+        self._rm_tv_btn.setToolTip("Remove the selected Smart TV from your configuration")
+        self._rm_tv_btn.clicked.connect(self._remove_tv)
         tb.addWidget(add_tv_btn)
         tb.addWidget(pair_tv_btn)
         tb.addWidget(wake_tv_btn)
         tb.addWidget(svc_tv_btn)
-        tb.addWidget(rm_tv_btn)
+        tb.addWidget(self._tog_tv_btn)
+        tb.addWidget(self._rm_tv_btn)
         tb.addStretch(1)
         tvv.addLayout(tb)
         layout.addWidget(grp_tv)
@@ -502,12 +606,15 @@ class LuxPaneConfigWindow(QWidget):
         apv = QVBoxLayout(grp_ap)
         apf = QFormLayout()
         self._ap_en = QCheckBox("Enable automatic per-app, fullscreen && HDR profiles")
+        self._ap_en.setToolTip("Automatically switch lighting scenes when specific apps, fullscreen windows, or HDR content are active")
         apf.addRow("", self._ap_en)
         self._ap_hdr_en = QCheckBox("Detect HDR mode && apply D65 6500K OLED reference bias light")
+        self._ap_hdr_en.setToolTip("When a display enters HDR mode, set bias lighting to 6500K neutral white for better perceived contrast")
         apf.addRow("", self._ap_hdr_en)
         self._ap_hdr_bri = QSpinBox()
         self._ap_hdr_bri.setRange(5, 100)
         self._ap_hdr_bri.setSuffix("%")
+        self._ap_hdr_bri.setToolTip("Brightness level for the D65 6500K bias light when HDR is active")
         apf.addRow("HDR Bias Brightness:", self._ap_hdr_bri)
         self._ap_fs_scene = QComboBox()
         for label, val in (
@@ -519,20 +626,25 @@ class LuxPaneConfigWindow(QWidget):
             ("Day Scene", "day"),
         ):
             self._ap_fs_scene.addItem(label, val)
+        self._ap_fs_scene.setToolTip("Scene to activate whenever any window goes fullscreen (unless overridden by a per-app rule)")
         apf.addRow("Any Fullscreen Window:", self._ap_fs_scene)
         self._ap_restore = QCheckBox("Restore previous lighting when exiting matched app/fullscreen")
+        self._ap_restore.setToolTip("Return to the lighting state you had before the matched app or fullscreen window opened")
         apf.addRow("", self._ap_restore)
         apv.addLayout(apf)
 
         self._rule_list = QListWidget()
         self._rule_list.setMaximumHeight(82)
+        self._rule_list.setToolTip("Custom per-app window class/title regex rules")
         apv.addWidget(self._rule_list)
 
         rf = QHBoxLayout()
         self._rule_name = QLineEdit()
         self._rule_name.setPlaceholderText("Rule Name (e.g. Games)")
+        self._rule_name.setToolTip("Friendly label for this app rule")
         self._rule_match = QLineEdit()
         self._rule_match.setPlaceholderText("Regex (e.g. steam_app|mpv)")
+        self._rule_match.setToolTip("Regular expression matched against window class or title (case-insensitive)")
         self._rule_act = QComboBox()
         for label, val in (
             ("Ambient", "ambient"),
@@ -542,7 +654,9 @@ class LuxPaneConfigWindow(QWidget):
             ("Day", "day"),
         ):
             self._rule_act.addItem(label, val)
+        self._rule_act.setToolTip("Lighting scene to apply when this app rule matches")
         self._rule_fs = QCheckBox("Fullscreen only")
+        self._rule_fs.setToolTip("Only trigger this rule when the matched window is fullscreen")
         rf.addWidget(self._rule_name, 1)
         rf.addWidget(self._rule_match, 2)
         rf.addWidget(self._rule_act)
@@ -551,8 +665,10 @@ class LuxPaneConfigWindow(QWidget):
 
         rb = QHBoxLayout()
         add_rule_btn = QPushButton("Add App Rule")
+        add_rule_btn.setToolTip("Add this per-app regex rule to the list (click Save & Apply to persist)")
         add_rule_btn.clicked.connect(self._add_app_rule)
         rm_rule_btn = QPushButton("Remove Selected Rule")
+        rm_rule_btn.setToolTip("Remove the selected app rule from the list")
         rm_rule_btn.clicked.connect(self._remove_app_rule)
         rb.addWidget(add_rule_btn)
         rb.addWidget(rm_rule_btn)
@@ -564,14 +680,17 @@ class LuxPaneConfigWindow(QWidget):
         grp_oled = QGroupBox("OLED Care && Smart TV Wake/Sleep Sync")
         of = QFormLayout(grp_oled)
         self._oled_idle_en = QCheckBox("Enable OLED Idle Dimmer / Blackout (respects video playback inhibitors)")
+        self._oled_idle_en.setToolTip("Dim displays after keyboard/mouse inactivity unless a video player or fullscreen inhibitor is active")
         of.addRow("", self._oled_idle_en)
         idle_row = QHBoxLayout()
         self._oled_min = QSpinBox()
         self._oled_min.setRange(1, 120)
         self._oled_min.setSuffix(" min")
+        self._oled_min.setToolTip("Minutes of inactivity before OLED idle dimming kicks in")
         self._oled_bri = QSpinBox()
         self._oled_bri.setRange(0, 50)
         self._oled_bri.setSuffix("%")
+        self._oled_bri.setToolTip("Target display brightness while idle")
         idle_row.addWidget(QLabel("After:"))
         idle_row.addWidget(self._oled_min)
         idle_row.addWidget(QLabel("Dim Displays To:"))
@@ -579,10 +698,13 @@ class LuxPaneConfigWindow(QWidget):
         idle_row.addStretch(1)
         of.addRow("Idle Threshold:", idle_row)
         self._oled_tv_off = QCheckBox("Turn off paired LG webOS TV panel pixels while idle (keeps HDMI HPD alive)")
+        self._oled_tv_off.setToolTip("Blank the LG OLED panel via SSAP screenOff without disconnecting HDMI so your desktop layout stays intact")
         of.addRow("", self._oled_tv_off)
         self._oled_rgb_off = QCheckBox("Turn off Desk && Accessory RGB while idle")
+        self._oled_rgb_off.setToolTip("Turn off monitor, keyboard, and accessory LEDs when idle dimming engages")
         of.addRow("", self._oled_rgb_off)
         self._oled_tv_sync = QCheckBox("Auto Wake (WoL + SSAP) && Sleep paired Smart TVs with PC Sleep / Lock")
+        self._oled_tv_sync.setToolTip("Automatically wake paired TVs when your PC wakes/unlocks and power them off on PC sleep/lock")
         of.addRow("", self._oled_tv_sync)
         layout.addWidget(grp_oled)
 
@@ -590,17 +712,22 @@ class LuxPaneConfigWindow(QWidget):
         grp_xr_wear = QGroupBox("XR Glasses Face-Removal Automation")
         xwf = QFormLayout(grp_xr_wear)
         self._xr_wear_en = QCheckBox("Enable XR proximity wear-off detection")
+        self._xr_wear_en.setToolTip("Use the XR glasses proximity sensor to detect when you take them off or put them back on")
         xwf.addRow("", self._xr_wear_en)
         self._xr_wear_pause = QCheckBox("Pause media ONLY if playing full-screen on the XR glasses display")
+        self._xr_wear_pause.setToolTip("Pause MPRIS media players only when a fullscreen video window is on the XR glasses screen")
         xwf.addRow("", self._xr_wear_pause)
         self._xr_wear_audio = QCheckBox("Restore previous default audio device if glasses were active default")
+        self._xr_wear_audio.setToolTip("Switch PulseAudio/PipeWire default sink back to your speakers/headphones when glasses are removed")
         xwf.addRow("", self._xr_wear_audio)
         resume_row = QHBoxLayout()
         self._xr_resume_en = QCheckBox("Resume media I paused when glasses are put back on, after")
+        self._xr_resume_en.setToolTip("Automatically resume media that LuxPane paused once you put the glasses back on")
         self._xr_resume_s = QDoubleSpinBox()
         self._xr_resume_s.setRange(0.0, 60.0)
         self._xr_resume_s.setSingleStep(0.5)
         self._xr_resume_s.setSuffix(" s")
+        self._xr_resume_s.setToolTip("Delay in seconds after wearing the glasses before resuming playback")
         resume_row.addWidget(self._xr_resume_en)
         resume_row.addWidget(self._xr_resume_s)
         resume_row.addStretch(1)
@@ -611,20 +738,24 @@ class LuxPaneConfigWindow(QWidget):
         self._xr_pause_s.setRange(0.0, 60.0)
         self._xr_pause_s.setSingleStep(0.5)
         self._xr_pause_s.setSuffix(" s")
+        self._xr_pause_s.setToolTip("Grace period after removing glasses before pausing media (0s = immediate)")
         pause_row.addWidget(self._xr_pause_s)
         pause_row.addStretch(1)
         xwf.addRow("", pause_row)
         off_row = QHBoxLayout()
         self._xr_off_en = QCheckBox("Turn glasses off after being removed for")
+        self._xr_off_en.setToolTip("Power off the XR glasses micro-OLEDs if left off your face for this duration")
         self._xr_off_min = QDoubleSpinBox()
         self._xr_off_min.setRange(0.1, 240.0)
         self._xr_off_min.setSingleStep(0.5)
         self._xr_off_min.setSuffix(" min")
+        self._xr_off_min.setToolTip("Minutes after removal before powering off the XR glasses display")
         off_row.addWidget(self._xr_off_en)
         off_row.addWidget(self._xr_off_min)
         off_row.addStretch(1)
         xwf.addRow("", off_row)
         self._xr_on_en = QCheckBox("Turn glasses back on when worn again")
+        self._xr_on_en.setToolTip("Wake the XR glasses display automatically when the proximity sensor detects you wearing them again")
         xwf.addRow("", self._xr_on_en)
         self._xr_wear_status = QLabel("Waiting for XR glasses...")
         self._xr_wear_status.setProperty("muted", True)
@@ -637,14 +768,21 @@ class LuxPaneConfigWindow(QWidget):
         layout = lay_net
         grp_hab = QGroupBox("Home Assistant Two-Way MQTT Discovery (Expose PC as HA Device)")
         hbf = QFormLayout(grp_hab)
+        hab_hint = QLabel("Publishes your PC monitors, RGB scenes, and keyboard to Home Assistant over MQTT so HA automations can control them. (To control HA lights from LuxPane instead, use Accessories & Hue.)")
+        hab_hint.setProperty("muted", True)
+        hab_hint.setWordWrap(True)
+        hbf.addRow("", hab_hint)
         self._hab_en = QCheckBox("Expose LuxPane monitors, RGB, keyboard && scenes to Home Assistant via MQTT")
+        self._hab_en.setToolTip("Enable MQTT Discovery entities in Home Assistant for this PC")
         hbf.addRow("", self._hab_en)
         hb_host_row = QHBoxLayout()
         self._hab_host = QLineEdit()
         self._hab_host.setPlaceholderText("192.168.1.20 or homeassistant.local")
+        self._hab_host.setToolTip("IP address or hostname of your Mosquitto / Home Assistant MQTT broker")
         self._hab_port = QSpinBox()
         self._hab_port.setRange(1, 65535)
         self._hab_port.setValue(1883)
+        self._hab_port.setToolTip("MQTT broker port (default 1883)")
         hb_host_row.addWidget(self._hab_host, 1)
         hb_host_row.addWidget(QLabel("Port:"))
         hb_host_row.addWidget(self._hab_port)
@@ -652,14 +790,17 @@ class LuxPaneConfigWindow(QWidget):
         hb_auth_row = QHBoxLayout()
         self._hab_user = QLineEdit()
         self._hab_user.setPlaceholderText("MQTT Username (optional)")
+        self._hab_user.setToolTip("Optional MQTT broker username")
         self._hab_pass = QLineEdit()
         self._hab_pass.setEchoMode(QLineEdit.EchoMode.Password)
         self._hab_pass.setPlaceholderText("MQTT Password (optional)")
+        self._hab_pass.setToolTip("Optional MQTT broker password")
         hb_auth_row.addWidget(self._hab_user, 1)
         hb_auth_row.addWidget(self._hab_pass, 1)
         hbf.addRow("Credentials:", hb_auth_row)
         self._hab_node = QLineEdit()
         self._hab_node.setPlaceholderText("desktop (auto-filled from hostname)")
+        self._hab_node.setToolTip("Unique MQTT node ID used in Home Assistant entity names (e.g. luxpane/<node_id>)")
         hbf.addRow("HA Device Node ID:", self._hab_node)
         self._hab_status = QLabel("Disabled")
         self._hab_status.setProperty("muted", True)
@@ -669,21 +810,30 @@ class LuxPaneConfigWindow(QWidget):
         # ---- 9. PC Hardware & Peripherals RGB (RAM, GPU, Fans, Mice, Microphones) ----
         grp_pc = QGroupBox("PC Hardware && Peripherals RGB (RAM, GPU, Fans, Mice, Microphones)")
         pcv = QVBoxLayout(grp_pc)
+        pc_hint = QLabel("Syncs internal PC components and USB peripherals via a local OpenRGB SDK server. Start OpenRGB -> SDK Server -> Start Server (port 6742).")
+        pc_hint.setProperty("muted", True)
+        pc_hint.setWordWrap(True)
+        pcv.addWidget(pc_hint)
         pcf = QFormLayout()
         self._pc_en = QCheckBox("Enable PC Hardware && Peripherals RGB Sync (via OpenRGB SDK Server)")
+        self._pc_en.setToolTip("Sync selected OpenRGB device categories with LuxPane colors, scenes, and ambient mode")
         pcf.addRow("", self._pc_en)
 
         pc_srv_row = QHBoxLayout()
         self._pc_host = QLineEdit("127.0.0.1")
         self._pc_host.setPlaceholderText("127.0.0.1")
+        self._pc_host.setToolTip("OpenRGB SDK Server host (usually 127.0.0.1)")
         self._pc_port = QSpinBox()
         self._pc_port.setRange(1, 65535)
         self._pc_port.setValue(6742)
+        self._pc_port.setToolTip("OpenRGB SDK Server port (default 6742)")
         self._pc_bri = QSpinBox()
         self._pc_bri.setRange(5, 100)
         self._pc_bri.setValue(85)
         self._pc_bri.setSuffix("%")
+        self._pc_bri.setToolTip("Master brightness cap applied to OpenRGB hardware devices")
         scan_orgb_btn = QPushButton("Scan OpenRGB Devices")
+        scan_orgb_btn.setToolTip("Connect to the OpenRGB SDK server and list detected RGB devices")
         scan_orgb_btn.clicked.connect(self._scan_openrgb)
         pc_srv_row.addWidget(self._pc_host, 1)
         pc_srv_row.addWidget(QLabel("Port:"))
@@ -696,8 +846,11 @@ class LuxPaneConfigWindow(QWidget):
 
         cat_row1 = QHBoxLayout()
         self._pc_cat_ram = QCheckBox("RAM (DRAM)")
+        self._pc_cat_ram.setToolTip("Include RGB memory sticks")
         self._pc_cat_gpu = QCheckBox("GPU")
+        self._pc_cat_gpu.setToolTip("Include graphics card RGB")
         self._pc_cat_fans = QCheckBox("Fans / Coolers / Mobo / Case")
+        self._pc_cat_fans.setToolTip("Include motherboard, AIO coolers, case strips, and fan hubs")
         cat_row1.addWidget(self._pc_cat_ram)
         cat_row1.addWidget(self._pc_cat_gpu)
         cat_row1.addWidget(self._pc_cat_fans)
@@ -706,9 +859,13 @@ class LuxPaneConfigWindow(QWidget):
 
         cat_row2 = QHBoxLayout()
         self._pc_cat_mice = QCheckBox("Mice && Mousemats")
+        self._pc_cat_mice.setToolTip("Include gaming mice and RGB desk mats")
         self._pc_cat_audio = QCheckBox("Microphones / Headsets / Speakers")
+        self._pc_cat_audio.setToolTip("Include USB microphones, headsets, and desktop speakers")
         self._pc_cat_kbd = QCheckBox("Keyboards")
+        self._pc_cat_kbd.setToolTip("Include OpenRGB-managed keyboards (leave off if LuxPane already controls your QMK keyboard directly)")
         self._pc_cat_other = QCheckBox("Other")
+        self._pc_cat_other.setToolTip("Include any other OpenRGB device categories")
         cat_row2.addWidget(self._pc_cat_mice)
         cat_row2.addWidget(self._pc_cat_audio)
         cat_row2.addWidget(self._pc_cat_kbd)
@@ -718,6 +875,7 @@ class LuxPaneConfigWindow(QWidget):
 
         self._pc_dev_list = QListWidget()
         self._pc_dev_list.setMaximumHeight(82)
+        self._pc_dev_list.setToolTip("Devices currently reported by the OpenRGB SDK server")
         pcv.addWidget(self._pc_dev_list)
 
         self._pc_status = QLabel("Start OpenRGB with SDK Server enabled (port 6742) and click Scan OpenRGB Devices")
@@ -726,45 +884,234 @@ class LuxPaneConfigWindow(QWidget):
         layout.addWidget(grp_pc)
         lay_net.addStretch(1)
 
+        # ---- 10. About & Help ----
+        layout = lay_help
+        grp_about = QGroupBox("About LuxPane && Links")
+        abv = QVBoxLayout(grp_about)
+        about_lbl = QLabel(
+            "LuxPane unifies DDC/CI & USB HID monitor brightness, monitor bias RGB, QMK keyboards, "
+            "XR glasses, Smart TVs, and LAN/smart-home lighting into one local desktop panel -- "
+            "with zero cloud accounts or telemetry."
+        )
+        about_lbl.setWordWrap(True)
+        abv.addWidget(about_lbl)
+        links_row = QHBoxLayout()
+        web_btn = QPushButton("Project Webpage (16bit.io)")
+        web_btn.setToolTip("Open https://16bit.io/luxpane in your browser")
+        web_btn.clicked.connect(lambda: webbrowser.open("https://16bit.io/luxpane"))
+        gh_btn = QPushButton("GitHub Repository")
+        gh_btn.setToolTip("Open https://github.com/cmorche/luxpane in your browser")
+        gh_btn.clicked.connect(lambda: webbrowser.open("https://github.com/cmorche/luxpane"))
+        ext_btn = QPushButton("External Devices Guide")
+        ext_btn.setToolTip("Open EXTERNAL_DEVICES.md on GitHub")
+        ext_btn.clicked.connect(lambda: webbrowser.open("https://github.com/cmorche/luxpane/blob/main/EXTERNAL_DEVICES.md"))
+        udev_btn = QPushButton("Linux udev Rules Guide")
+        udev_btn.setToolTip("Open udev/README.md on GitHub")
+        udev_btn.clicked.connect(lambda: webbrowser.open("https://github.com/cmorche/luxpane/blob/main/udev/README.md"))
+        links_row.addWidget(web_btn)
+        links_row.addWidget(gh_btn)
+        links_row.addWidget(ext_btn)
+        links_row.addWidget(udev_btn)
+        links_row.addStretch(1)
+        abv.addLayout(links_row)
+        layout.addWidget(grp_about)
+
+        grp_guide = QGroupBox("Quick Setup Guide")
+        gv = QVBoxLayout(grp_guide)
+        udev_hdr = QLabel("1. Linux USB / Monitor HID Permissions (udev):")
+        udev_hdr.setStyleSheet("font-weight: bold;")
+        gv.addWidget(udev_hdr)
+        udev_note = QLabel("Required once on Linux so LuxPane can talk to USB monitors, QMK keyboards, and XR glasses without root:")
+        udev_note.setProperty("muted", True)
+        udev_note.setWordWrap(True)
+        gv.addWidget(udev_note)
+        udev_cmd = QLineEdit("sudo cp udev/70-monitor-rgb.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger")
+        udev_cmd.setReadOnly(True)
+        udev_cmd.setToolTip("Copy-paste this command in your LuxPane repo directory to install udev rules")
+        gv.addWidget(udev_cmd)
+
+        guide_text = QLabel(
+            "<b>2. Accessories & Hue:</b> Click <i>Scan Localhost & LAN</i> to auto-detect WLED, HyperHDR, "
+            "Home Assistant, Hue, and Smart TVs, or pick a device type manually. Only fields needed for the "
+            "selected type are shown. Click <i>Add Accessory</i>, then <i>Save & Apply Settings</i>.<br><br>"
+            "<b>3. Home Assistant REST vs. Two-Way MQTT:</b> Use <i>Accessories & Hue -> Home Assistant REST</i> "
+            "to control HA lights from LuxPane. Use <i>HA MQTT & PC RGB -> Two-Way MQTT Discovery</i> to expose "
+            "your PC monitors, scenes, and keyboard as entities inside Home Assistant.<br><br>"
+            "<b>4. Smart TVs (LG webOS / Samsung):</b> Enable <i>LG Connect Apps</i> on the TV, enter its LAN IP "
+            "under <i>Smart TVs</i>, click <i>Pair TV</i> and accept the TV prompt, then click <i>Add TV</i> and <i>Save & Apply</i>.<br><br>"
+            "<b>5. PC Hardware RGB:</b> Open OpenRGB, start its <i>SDK Server</i> (port 6742), enable PC RGB under "
+            "<i>HA MQTT & PC RGB</i>, and click <i>Scan OpenRGB Devices</i>."
+        )
+        guide_text.setWordWrap(True)
+        gv.addWidget(guide_text)
+        layout.addWidget(grp_guide)
+        lay_help.addStretch(1)
+
         # Bottom status + Save button bar
         bar = QHBoxLayout()
         self._status_lbl = QLabel("")
         self._status_lbl.setProperty("muted", True)
-        web_btn = QPushButton("Webpage (16bit.io)")
-        web_btn.clicked.connect(lambda: webbrowser.open("https://16bit.io/luxpane"))
         self._save_btn = QPushButton("Save && Apply Settings")
         self._save_btn.setObjectName("primaryBtn")
+        self._save_btn.setToolTip("Persist all changes and apply them live to luxpane.service")
         self._save_btn.clicked.connect(self.save_config)
         close_btn = QPushButton("Close")
+        close_btn.setToolTip("Close the settings window (unsaved edits are discarded)")
         close_btn.clicked.connect(self.close)
         bar.addWidget(self._status_lbl, 1)
-        bar.addWidget(web_btn)
         bar.addWidget(self._save_btn)
         bar.addWidget(close_btn)
         outer.addLayout(bar)
+        self._update_acc_fields()
+        self._update_acc_action_buttons()
 
     def _update_sched_fields(self) -> None:
         is_solar = self._sched_mode.currentData() == "solar"
         self._coord_w.setVisible(is_solar)
         self._time_w.setVisible(not is_solar)
 
+    def _mark_dirty(self, msg: str) -> None:
+        self._status_lbl.setText(f"{msg} -- Click Save & Apply Settings to persist")
+
+    def _update_acc_fields(self, _idx: int = 0, preserve_port: bool = False) -> None:
+        kind = str(self._acc_type.currentData() or "")
+        show_port = kind in ("homeassistant_mqtt", "hyperhdr")
+        show_entity = kind in ("homeassistant_rest", "homeassistant_mqtt")
+        show_token = kind in ("homeassistant_rest", "homeassistant_mqtt", "hyperhdr")
+        show_ha_picker = kind == "homeassistant_rest"
+        show_user = kind == "homeassistant_mqtt"
+
+        self._acc_form.setRowVisible(self._acc_port, show_port)
+        self._acc_form.setRowVisible(self._acc_entity, show_entity)
+        self._acc_form.setRowVisible(self._acc_token, show_token)
+        self._acc_form.setRowVisible(self._ha_row_w, show_ha_picker)
+        self._acc_form.setRowVisible(self._acc_user, show_user)
+
+        if kind == "homeassistant_rest":
+            self._acc_host.setPlaceholderText("http://homeassistant.local:8123")
+            self._acc_entity.setPlaceholderText("light.desk_lamp (or click Fetch HA Lights)")
+            self._acc_token.setPlaceholderText("Home Assistant Long-Lived Access Token")
+        elif kind == "homeassistant_mqtt":
+            self._acc_host.setPlaceholderText("192.168.1.20 or homeassistant.local")
+            self._acc_entity.setPlaceholderText("homeassistant/light/desk/set")
+            self._acc_token.setPlaceholderText("MQTT Broker Password (optional)")
+            if not preserve_port:
+                self._acc_port.setValue(1883)
+        elif kind == "wled":
+            self._acc_host.setPlaceholderText("192.168.1.60 (or wled-desk.local)")
+        elif kind == "hyperhdr":
+            self._acc_host.setPlaceholderText("127.0.0.1 or 192.168.1.50")
+            self._acc_token.setPlaceholderText("Optional HyperHDR / Hyperion Auth Token")
+            if not preserve_port:
+                self._acc_port.setValue(8090)
+        elif kind == "vobot_mini_dock":
+            self._acc_host.setPlaceholderText("192.168.1.90 (UDP :19520 automatic)")
+            if not preserve_port:
+                self._acc_port.setValue(19520)
+
+    def _clear_accessory_form(self) -> None:
+        self._acc_list.blockSignals(True)
+        self._acc_list.clearSelection()
+        self._acc_list.setCurrentRow(-1)
+        self._acc_list.blockSignals(False)
+        self._acc_name.clear()
+        self._acc_host.clear()
+        self._acc_entity.clear()
+        self._acc_token.clear()
+        self._acc_user.clear()
+        self._acc_mode_lbl.setText("Mode: Adding new accessory")
+        self._update_acc_fields()
+        self._update_acc_action_buttons()
+
+    def _update_acc_action_buttons(self) -> None:
+        row = self._acc_list.currentRow()
+        has_sel = 0 <= row < len(self._accessories)
+        is_hue = has_sel and self._accessories[row].get("type") == "philips_hue"
+        self._upd_acc_btn.setEnabled(has_sel and not is_hue)
+        self._tog_acc_btn.setEnabled(has_sel)
+        self._rm_acc_btn.setEnabled(has_sel)
+
+        tv_row = self._tv_list.currentRow()
+        has_tv = 0 <= tv_row < len(self._tvs)
+        self._tog_tv_btn.setEnabled(has_tv)
+        self._rm_tv_btn.setEnabled(has_tv)
+
+    @staticmethod
+    def _norm_host(val: str) -> str:
+        s = val.strip().lower()
+        for prefix in ("http://", "https://"):
+            if s.startswith(prefix):
+                s = s[len(prefix):]
+        return s.split("/")[0].split(":")[0]
+
+    def _is_discovered_already_added(self, d: dict) -> bool:
+        kind = str(d.get("type", ""))
+        host = self._norm_host(str(d.get("host") or d.get("url") or ""))
+        if not host:
+            return False
+        if kind in ("lg_webos", "samsung_tizen"):
+            return any(
+                t.get("type") == kind and self._norm_host(str(t.get("host") or t.get("ip") or "")) == host
+                for t in self._tvs
+            )
+        if kind == "philips_hue":
+            cur_hue = self._norm_host(self._hue_ip.text())
+            return cur_hue == host or any(
+                a.get("type") == "philips_hue" and self._norm_host(str(a.get("host", ""))) == host
+                for a in self._accessories
+            )
+        return any(
+            a.get("type") == kind and self._norm_host(str(a.get("host") or a.get("url") or "")) == host
+            for a in self._accessories
+        )
+
+    def _refresh_discovered_list(self) -> None:
+        self._disc_list.clear()
+        for d in self._discovered:
+            tag = "[ALREADY ADDED]" if self._is_discovered_already_added(d) else "[NEW]"
+            self._disc_list.addItem(f"{tag} {d.get('name')} [{d.get('type')}] - {d.get('detail', '')}")
+
     def _refresh_lists(self) -> None:
         self._acc_list.clear()
+        en_acc = 0
         for a in self._accessories:
-            label = f"{a.get('name', a.get('id'))} [{a.get('type')}] - {a.get('host') or a.get('url', '')}"
-            if not a.get("enabled", True):
-                label += " (disabled)"
-            self._acc_list.addItem(label)
+            enabled = bool(a.get("enabled", True))
+            if enabled:
+                en_acc += 1
+            state = "[ENABLED]" if enabled else "[DISABLED]"
+            target = a.get("entity_id") or a.get("topic") or a.get("host") or a.get("url", "")
+            host_s = a.get("host") or a.get("url", "")
+            detail = f"{host_s} ({target})" if target and target != host_s else str(host_s)
+            self._acc_list.addItem(f"{state} {a.get('name', a.get('id'))} [{a.get('type')}] - {detail}")
+        if self._accessories:
+            dis_acc = len(self._accessories) - en_acc
+            self._acc_count_lbl.setText(f"Configured: {en_acc} enabled, {dis_acc} disabled")
+        else:
+            self._acc_count_lbl.setText("No accessories configured yet.")
 
         self._tv_list.clear()
+        en_tv = 0
         for t in self._tvs:
+            enabled = bool(t.get("enabled", True))
+            if enabled:
+                en_tv += 1
+            state = "[ENABLED]" if enabled else "[DISABLED]"
+            paired = " [PAIRED]" if (t.get("client_key") or t.get("token")) else ""
             mac_s = f" [MAC: {t['mac']}]" if t.get("mac") else ""
-            self._tv_list.addItem(f"{t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host') or t.get('ip', '')}{mac_s}")
+            self._tv_list.addItem(f"{state} {t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host') or t.get('ip', '')}{paired}{mac_s}")
+        if self._tvs:
+            dis_tv = len(self._tvs) - en_tv
+            self._tv_count_lbl.setText(f"Configured: {en_tv} enabled, {dis_tv} disabled")
+        else:
+            self._tv_count_lbl.setText("No Smart TVs configured yet.")
 
         self._rule_list.clear()
         for r in self._rules:
             fs_tag = " [Fullscreen]" if r.get("fullscreen_only") else ""
             self._rule_list.addItem(f"{r.get('name', 'Rule')}: /{r.get('match', '')}/{fs_tag} -> {r.get('action', 'focus')}")
+
+        self._refresh_discovered_list()
+        self._update_acc_action_buttons()
 
     def _add_app_rule(self) -> None:
         pat = self._rule_match.text().strip()
@@ -783,12 +1130,14 @@ class LuxPaneConfigWindow(QWidget):
         self._rule_name.clear()
         self._rule_match.clear()
         self._refresh_lists()
+        self._mark_dirty(f"Added app rule '{name}'")
 
     def _remove_app_rule(self) -> None:
         row = self._rule_list.currentRow()
         if 0 <= row < len(self._rules):
-            self._rules.pop(row)
+            removed = self._rules.pop(row)
             self._refresh_lists()
+            self._mark_dirty(f"Removed app rule '{removed.get('name', 'Rule')}'")
 
     def load_config(self) -> None:
         try:
@@ -948,23 +1297,27 @@ class LuxPaneConfigWindow(QWidget):
     def _on_lan_scan_done(self, items: list) -> None:
         self._scan_btn.setEnabled(True)
         self._discovered = items
-        self._disc_list.clear()
-        for d in items:
-            self._disc_list.addItem(f"{d.get('name')} [{d.get('type')}] - {d.get('detail', '')}")
-        self._status_lbl.setText(f"Found {len(items)} device(s) on localhost/LAN")
+        self._refresh_discovered_list()
+        new_cnt = sum(1 for d in items if not self._is_discovered_already_added(d))
+        self._status_lbl.setText(f"Found {len(items)} device(s) on localhost/LAN ({new_cnt} new)")
 
     def _add_discovered_device(self) -> None:
         row = self._disc_list.currentRow()
         if row < 0 or row >= len(self._discovered):
+            self._status_lbl.setText("Select a discovered device first")
             return
         d = self._discovered[row]
         kind = d.get("type", "")
-        if kind in ("lg_webos", "samsung_tizen"):
-            self._tvs.append({"id": d["id"], "name": d["name"], "type": kind, "host": d["host"], "enabled": True})
-        elif kind == "philips_hue":
+        if kind == "philips_hue":
             self._hue_ip.setText(str(d.get("host", "")))
+            self._refresh_discovered_list()
             self._status_lbl.setText(f"Filled Hue Bridge IP {d.get('host')} -- press link button and click Pair Bridge")
             return
+        if self._is_discovered_already_added(d):
+            self._status_lbl.setText(f"Already configured: {d.get('name')} ({d.get('host') or d.get('url', '')})")
+            return
+        if kind in ("lg_webos", "samsung_tizen"):
+            self._tvs.append({"id": d["id"], "name": d["name"], "type": kind, "host": d["host"], "enabled": True})
         else:
             item = {
                 "id": d["id"],
@@ -981,7 +1334,7 @@ class LuxPaneConfigWindow(QWidget):
                 item["url"] = d["url"]
             self._accessories.append(item)
         self._refresh_lists()
-        self._status_lbl.setText(f"Added {d.get('name')} (click Save & Apply)")
+        self._mark_dirty(f"Added {d.get('name')}")
 
     def _add_accessory(self) -> None:
         kind = str(self._acc_type.currentData())
@@ -1023,15 +1376,27 @@ class LuxPaneConfigWindow(QWidget):
             item["port"] = 19520
         self._accessories.append(item)
         self._refresh_lists()
-        self._status_lbl.setText(f"Added '{name}' (click Save & Apply)")
+        self._acc_list.setCurrentRow(len(self._accessories) - 1)
+        self._mark_dirty(f"Added '{name}'")
 
     def _on_accessory_selected(self, row: int) -> None:
+        self._update_acc_action_buttons()
         if row < 0 or row >= len(self._accessories):
+            self._acc_mode_lbl.setText("Mode: Adding new accessory")
             return
         a = self._accessories[row]
-        t_idx = self._acc_type.findData(str(a.get("type", "")))
+        kind = str(a.get("type", ""))
+        if kind == "philips_hue":
+            self._acc_mode_lbl.setText(f"Selected Hue Zone: {a.get('name', a.get('id'))} (use Enable/Disable or Remove, or click Clear / New)")
+            self._hue_ip.setText(str(a.get("host", "")))
+            return
+        self._acc_mode_lbl.setText(f"Editing: {a.get('name', a.get('id'))} (click Update Selected to apply edits, or Clear / New)")
+        t_idx = self._acc_type.findData(kind)
         if t_idx >= 0:
+            self._acc_type.blockSignals(True)
             self._acc_type.setCurrentIndex(t_idx)
+            self._acc_type.blockSignals(False)
+            self._update_acc_fields(preserve_port=True)
         self._acc_name.setText(str(a.get("name", "")))
         self._acc_host.setText(str(a.get("url") or a.get("host") or ""))
         if a.get("port"):
@@ -1049,6 +1414,9 @@ class LuxPaneConfigWindow(QWidget):
             self._status_lbl.setText("Select an accessory to update first")
             return
         old = dict(self._accessories[row])
+        if old.get("type") == "philips_hue":
+            self._status_lbl.setText("Philips Hue zones cannot be edited here -- use Enable / Disable or Remove")
+            return
         kind = str(self._acc_type.currentData())
         host = self._acc_host.text().strip()
         if not host:
@@ -1079,7 +1447,7 @@ class LuxPaneConfigWindow(QWidget):
         self._accessories[row] = old
         self._refresh_lists()
         self._acc_list.setCurrentRow(row)
-        self._status_lbl.setText(f"Updated '{old['name']}' (click Save & Apply)")
+        self._mark_dirty(f"Updated '{old['name']}'")
 
     def _toggle_accessory_enabled(self) -> None:
         row = self._acc_list.currentRow()
@@ -1089,15 +1457,18 @@ class LuxPaneConfigWindow(QWidget):
             self._refresh_lists()
             self._acc_list.setCurrentRow(row)
             state_lbl = "Enabled" if not cur else "Disabled"
-            self._status_lbl.setText(f"{state_lbl} '{self._accessories[row].get('name')}' (click Save & Apply)")
+            self._mark_dirty(f"{state_lbl} '{self._accessories[row].get('name')}'")
 
     def _remove_accessory(self) -> None:
         row = self._acc_list.currentRow()
         if 0 <= row < len(self._accessories):
-            self._accessories.pop(row)
+            removed = self._accessories.pop(row)
+            self._clear_accessory_form()
             self._refresh_lists()
+            self._mark_dirty(f"Removed '{removed.get('name', removed.get('id'))}'")
 
     def _on_tv_selected(self, row: int) -> None:
+        self._update_acc_action_buttons()
         if row < 0 or row >= len(self._tvs):
             return
         t = self._tvs[row]
@@ -1113,16 +1484,30 @@ class LuxPaneConfigWindow(QWidget):
             self._status_lbl.setText("TV LAN IP is required")
             return
         kind = str(self._tv_type.currentData())
+        if any(t.get("type") == kind and self._norm_host(str(t.get("host") or t.get("ip") or "")) == self._norm_host(ip) for t in self._tvs):
+            self._status_lbl.setText(f"TV at {ip} ({kind}) is already in your list")
+            return
         name = self._tv_name.text().strip() or f"{'LG webOS TV' if kind == 'lg_webos' else 'Samsung TV'} ({ip})"
         self._tvs.append({"id": f"tv_{kind}_{ip.replace('.', '_')}", "name": name, "type": kind, "host": ip, "enabled": True})
         self._refresh_lists()
-        self._status_lbl.setText(f"Added '{name}' (click Save & Apply)")
+        self._mark_dirty(f"Added '{name}'")
+
+    def _toggle_tv_enabled(self) -> None:
+        row = self._tv_list.currentRow()
+        if 0 <= row < len(self._tvs):
+            cur = bool(self._tvs[row].get("enabled", True))
+            self._tvs[row]["enabled"] = not cur
+            self._refresh_lists()
+            self._tv_list.setCurrentRow(row)
+            state_lbl = "Enabled" if not cur else "Disabled"
+            self._mark_dirty(f"{state_lbl} '{self._tvs[row].get('name')}'")
 
     def _remove_tv(self) -> None:
         row = self._tv_list.currentRow()
         if 0 <= row < len(self._tvs):
-            self._tvs.pop(row)
+            removed = self._tvs.pop(row)
             self._refresh_lists()
+            self._mark_dirty(f"Removed '{removed.get('name', removed.get('id'))}'")
 
     def _pair_tv(self) -> None:
         ip = self._tv_ip.text().strip()
@@ -1309,7 +1694,7 @@ class LuxPaneConfigWindow(QWidget):
             }
         )
         self._refresh_lists()
-        self._status_lbl.setText(f"Added Hue Zone '{z['name']}' (click Save & Apply)")
+        self._mark_dirty(f"Added Hue Zone '{z['name']}'")
 
     def _scan_openrgb(self) -> None:
         host = self._pc_host.text().strip() or "127.0.0.1"

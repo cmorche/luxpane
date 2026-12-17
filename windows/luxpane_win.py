@@ -678,6 +678,30 @@ class WinSettingsDialog(QWidget):
         pcv.addWidget(self._pc_list)
         layout.addWidget(grp_pc)
 
+        # About & Help
+        grp_about = QGroupBox("About && Help")
+        abv = QVBoxLayout(grp_about)
+        about_lbl = QLabel(
+            "LuxPane unifies DDC/CI monitor brightness, monitor bias RGB, QMK keyboards, Smart TVs, "
+            "and LAN/smart-home lighting locally with zero cloud accounts. "
+            "Tip: Use Accessories -> Home Assistant REST to control HA lights from LuxPane, or "
+            "Two-Way MQTT Discovery above to expose this PC into Home Assistant."
+        )
+        about_lbl.setWordWrap(True)
+        abv.addWidget(about_lbl)
+        about_links = QHBoxLayout()
+        web_btn = QPushButton("Project Webpage (16bit.io)")
+        web_btn.setToolTip("Open https://16bit.io/luxpane in your browser")
+        web_btn.clicked.connect(lambda: webbrowser.open("https://16bit.io/luxpane"))
+        gh_btn = QPushButton("GitHub Repository")
+        gh_btn.setToolTip("Open https://github.com/cmorche/luxpane in your browser")
+        gh_btn.clicked.connect(lambda: webbrowser.open("https://github.com/cmorche/luxpane"))
+        about_links.addWidget(web_btn)
+        about_links.addWidget(gh_btn)
+        about_links.addStretch(1)
+        abv.addLayout(about_links)
+        layout.addWidget(grp_about)
+
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
 
@@ -685,13 +709,12 @@ class WinSettingsDialog(QWidget):
         self._status_lbl = QLabel("")
         save_btn = QPushButton("Save & Apply")
         save_btn.setObjectName("primaryBtn")
+        save_btn.setToolTip("Save settings and apply them immediately")
         save_btn.clicked.connect(self._save)
         close_btn = QPushButton("Close")
+        close_btn.setToolTip("Close the settings dialog")
         close_btn.clicked.connect(self.close)
-        web_btn = QPushButton("Webpage (16bit.io)")
-        web_btn.clicked.connect(lambda: webbrowser.open("https://16bit.io/luxpane"))
         bar.addWidget(self._status_lbl, 1)
-        bar.addWidget(web_btn)
         bar.addWidget(save_btn)
         bar.addWidget(close_btn)
         outer.addLayout(bar)
@@ -747,11 +770,13 @@ class WinSettingsDialog(QWidget):
     def _refresh_lists(self) -> None:
         self._acc_list.clear()
         for a in self._accessories:
-            self._acc_list.addItem(f"{a.get('name', a.get('id'))} [{a.get('type')}] - {a.get('host') or a.get('url', '')}")
+            state = "[ENABLED]" if a.get("enabled", True) else "[DISABLED]"
+            self._acc_list.addItem(f"{state} {a.get('name', a.get('id'))} [{a.get('type')}] - {a.get('host') or a.get('url', '')}")
         self._tv_list.clear()
         for t in self._tvs:
+            state = "[ENABLED]" if t.get("enabled", True) else "[DISABLED]"
             mac_s = f" [MAC: {t['mac']}]" if t.get("mac") else ""
-            self._tv_list.addItem(f"{t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host', '')}{mac_s}")
+            self._tv_list.addItem(f"{state} {t.get('name', t.get('id'))} [{t.get('type')}] - {t.get('host', '')}{mac_s}")
 
     def _scan_lan(self) -> None:
         self._status_lbl.setText("Scanning LAN...")
